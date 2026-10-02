@@ -46,4 +46,6 @@ T03—T06 要求 QEMU 正常退出。T07 要求 spin 持续运行、peer 完成�
 
 前述表仍用于 M2 快照。当前新增 READDIR=1001（起始目录索引、FileInfo 写回指针、最多 64 项），TASKINFO=1002（起始任务槽、TaskInfo 指针、最多 8 项），MEMINFO=1003（MemoryInfo 写回指针、0、0）。前两项返回实际数量，MEMINFO 成功为 0；容量超限 EINVAL，整个输出范围不可写 EFAULT，无分页地址空间 ENOSYS。
 
+TASKINFO 的起始值是物理槽，不是压紧后的任务行索引；Free 槽被跳过，因此不能简单用 `start += 返回数量` 分页。当前 `ps` 一次查询全部八个槽。接口没有返回下一槽游标，调用者应使用全量查询；未来另设计游标接口时需保持当前 ABI。
+
 RISC-V64 的 FileInfo 是 32 字节名字及 usize 大小，共 40 字节；TaskInfo 是 PID、parent、state 及 32 字节名字，共 56 字节；MemoryInfo 是 total、used、frames、max_tasks，共 32 字节。实现逐字段写入初始化的字节数组，不复制结构体填充字节。定义以 [abi](../../abi/src/lib.rs) 和 [dispatch](../../os/src/syscall.rs) 为准，体验见 [v0.4 使用说明](../updates-v04.md)。

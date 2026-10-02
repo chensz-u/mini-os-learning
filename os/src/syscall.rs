@@ -83,10 +83,10 @@ pub unsafe fn dispatch(id: usize, args: [usize; 3]) -> isize {
             if !mem.valid(args[1], args[2], true) {
                 return EFAULT;
             }
-            if args[2] == 0 {
-                return 0;
-            }
             if args[0] == 0 {
+                if args[2] == 0 {
+                    return 0;
+                }
                 let c = crate::sbi::call(2, 0, 0, 0);
                 if c == usize::MAX {
                     return 0;

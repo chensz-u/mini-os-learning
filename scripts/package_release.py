@@ -13,7 +13,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 def main():
     global ROOT
     parser = argparse.ArgumentParser()
-    parser.add_argument("version", choices=["v0.1.0", "v0.2.0", "v0.3.0", "v0.4.0"])
+    parser.add_argument("version", choices=["v0.1.0", "v0.2.0", "v0.3.0", "v0.4.0", "v0.4.1"])
     parser.add_argument("--root", type=pathlib.Path, default=ROOT, help="Snapshot checkout directory")
     args = parser.parse_args()
     ROOT = args.root.resolve()
@@ -27,7 +27,7 @@ def main():
     folder = ROOT / "build/releases" / args.version
     if folder.exists():
         raise SystemExit("Release staging directory already exists")
-    case = "shell" if args.version in ("v0.3.0", "v0.4.0") else "T01"
+    case = "shell" if args.version in ("v0.3.0", "v0.4.0", "v0.4.1") else "T01"
     # Rebuild here so a previous test case cannot be mislabeled as a demo kernel.
     subprocess.run([sys.executable, str(ROOT / "scripts/build.py"), case], cwd=ROOT, check=True)
     if case == "shell":

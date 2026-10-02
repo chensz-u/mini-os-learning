@@ -59,3 +59,5 @@ T08 在受控页预算耗尽时区分装载 ENOMEM 与坏 ELF EINVAL，再验证
 [L16](../labs/L16/README.md)练习引号状态，[L17](../labs/L17/README.md)练习系统调用限额。两个实验都提供可执行 starter/solution 补丁和失败断言。
 
 Windows 下并行运行其他 WSL 项目时，可使用 `scripts/windows.ps1 -Distro Ubuntu-C5-20.04 -LinuxUser root -LowImpact`。它在这台机器的已有发行版中降低本次命令优先级、限制 Cargo 为一个构建任务，不改变全局配置。其他机器按自己的发行版和已配置用户填写参数。
+
+`make upgrade-test` 在 Linux/WSL 中创建独立旧版镜像，实测更新后程序可执行、用户数据仍在和正常关闭后的重启读取；需要本地 `v0.3.0` 标签。测试构建当前源码及独立历史副本，使用独立测试磁盘，不操作手动 `build/fs.img`。v0.4.1 另修复零长度 read 的 fd/权限检查。

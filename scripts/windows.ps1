@@ -1,5 +1,5 @@
 param(
-    [ValidateSet('doctor','run','test','debug','build','fs-image','fs-update','host-test','fmt','docs')]
+    [ValidateSet('doctor','run','test','upgrade-test','debug','build','fs-image','fs-update','host-test','fmt','docs')]
     [string]$Action = 'run',
     [ValidateSet('shell','all','T01','T02','T03','T04','T05','T06','T07','T08','T09','T10','T11','T12','T13','P01')]
     [string]$Case = 'shell',

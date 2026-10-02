@@ -17,7 +17,7 @@
 | `make run` 出现 `case=shell` | 查看所用版本和 Makefile 的默认 CASE | 当前 M3 会进入用户 shell；历史 M1/M2 使用显式 `CASE=T01`，没有交互 shell |
 | GDB 无法连接 1234 | 保持 `make debug CASE=T01` 所在终端运行 | 在另一 Linux 终端连接 `target remote :1234`，核对端口是否被占用 |
 | M3 提示没有文件系统或挂载失败 | 核对 `build/fs.img` 是否由本项目 packer 创建 | 使用 `make fs-image` 创建专用映像；已有数据先保存，重建才使用 `FORCE=1` |
-| 新源码的命令仍表现为旧版本 | 检查已有 `build/fs.img` 中的程序 | 正常构建保留磁盘；需要更新文件里的 ELF 时，保存数据后显式重建 |
+| 新源码的命令仍表现为旧版本，或 `ls` 不存在 | 检查已有 `build/fs.img` 中的程序；新内核不会自动替换磁盘中的旧 ELF | 在对应 shell 中 `shutdown`，然后执行 `make fs-update` 保留用户文件并更新程序；再 `make run`。若提示同名普通数据文件冲突，先另行保存并处理冲突，详见 [v0.4 说明](updates-v04.md) |
 | 运行器缺少 shell 首条输出 | 查看 `tests/logs/T12.log` 的首次提示符 | 使用本版本等待 shell ready 的脚本；避免在固件初始化之前输入 |
 | T07 三秒后返回宿主 | 查看 peer、tick 和 `RESULT T07 observed` | 这是持续循环场景的受控终止，必须同时满足规定输出 |
 

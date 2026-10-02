@@ -41,6 +41,8 @@ open 的 flags 低两位：0 只读、1 只写、2 读写，3 无效；512 创�
 
 stdin=0 从 legacy SBI 取一个字节；无输入返回 0，由 shell yield 重试。stdout/stderr=1/2 逐块复制并输出；不是磁盘文件。用户参数方向分别用 Memory 的读/写权限检查；坏范围拒绝后不调用 inode 操作。
 
+当前 main 的零长度 read 仍检查 fd 与可读权限：非法、已关闭、只写描述符返回 EBADF；合法 stdin/文件返回 0，不消费输入或移动 offset。请求大小上限和完整用户范围检查先执行。v0.4.0 标签存在零长度绕过 fd 的旧行为，v0.4.1 修复。
+
 表中每项是 `Arc<Mutex<OpenFile>>`。父子 fork 继承同一个对象并共享 offset；新 open 独立建立 offset。close 只清本进程的一项，exit 清全部普通项；成功 exec 保留表。v0.4 提供只读 READDIR 查询；没有 seek、unlink、dup 或 close-on-exec。
 
 ## 容量与持久性

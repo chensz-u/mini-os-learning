@@ -1,0 +1,85 @@
+"""Boot a historical disk, update its apps offline, and verify retained data."""
+import hashlib
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+from build import build
+import run
+from test import boot
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def invoke(*args, cwd=ROOT, env=None):
+    subprocess.run(args, cwd=cwd, env=env, check=True)
+
+
+def session(checkout, image, name, commands, required):
+    previous = run.ROOT
+    run.ROOT = checkout
+    try:
+        return boot(name, {"required": required,
+                           "forbidden": ["KERNEL PANIC", "[fault]"],
+                           "timeout": 20}, image=image, stdin=commands)
+    finally:
+        run.ROOT = previous
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def main():
+    # A normal build only prepares executables, never the user's persistent disk.
+    build("shell")
+    with tempfile.TemporaryDirectory(prefix="minios-upgrade-") as folder:
+        folder = Path(folder)
+        old = folder / "v03"
+        image = folder / "upgrade.img"
+        # Different source snapshots must not overwrite each other's Cargo binaries.
+        historical_env = dict(os.environ, CARGO_TARGET_DIR=str(folder / "old-target"))
+        invoke("git", "clone", "--quiet", "--no-hardlinks", "--no-checkout",
+               str(ROOT), str(old))
+        invoke("git", "checkout", "--quiet", "--detach", "v0.3.0", cwd=old)
+        invoke(sys.executable, "scripts/build.py", "shell", cwd=old, env=historical_env)
+        invoke(sys.executable, "scripts/fs_image.py", "--image", str(image),
+               "--apps", "build/fs-apps", cwd=old, env=historical_env)
+        session(old, image, "upgrade-old",
+                "writefile upgrade.txt retained-v03-data\nwritefile note.txt keep-my-note\n"
+                "cat upgrade.txt\nshutdown\n",
+                ["[cat] retained-v03-data", "RESULT shell session-complete"])
+        before = digest(image)
+        session(ROOT, image, "upgrade-before",
+                "ls\ncat upgrade.txt\nshutdown\n",
+                ["[shell] exec failed=-2", "[cat] retained-v03-data"])
+        if digest(image) != before:
+            raise AssertionError("new kernel changed the old disk during read-only use")
+        # All sessions have exited: use the same locking wrapper as make fs-update.
+        invoke(sys.executable, "scripts/fs_image.py", "--image", str(image),
+               "--apps", "build/fs-apps", "--update")
+        session(ROOT, image, "upgrade-after",
+                'ls\nps\nfree\ncat upgrade.txt\nwritefile quoted.txt "中文 空格"\n'
+                "cat quoted.txt\ncat note.txt\nfscheck\nhistory\nshutdown\n",
+                ["\nls ", "PID PPID STATE NAME", "heap total=",
+                 "[cat] retained-v03-data", "[cat] 中文 空格", "[cat] keep-my-note",
+                 "USER zero-read badfd=-9",
+                 '\n1 ls\n2 ps\n3 free\n4 cat upgrade.txt\n'
+                 '5 writefile quoted.txt "中文 空格"\n6 cat quoted.txt\n'
+                 '7 cat note.txt\n8 fscheck\n'])
+        updated = digest(image)
+        session(ROOT, image, "upgrade-restart",
+                "cat upgrade.txt\ncat quoted.txt\ncat note.txt\nshutdown\n",
+                ["[cat] retained-v03-data", "[cat] 中文 空格", "[cat] keep-my-note"])
+        if digest(image) != updated:
+            raise AssertionError("read-only restart changed the upgraded disk")
+        session(ROOT, image, "upgrade-empty-note",
+                "writefile note.txt ''\nfscheck\nshutdown\n",
+                ["[writefile] note.txt bytes=0", "USER zero-read badfd=-9"])
+    print("upgrade: v0.3 data retained, new apps/quotes/history verified, restart unchanged")
+
+
+if __name__ == "__main__":
+    main()
