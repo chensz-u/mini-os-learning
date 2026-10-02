@@ -10,4 +10,4 @@
 - [x] Move zero-length handling to after fd/permission validation, keeping stdin zero non-consuming. Run T12 green and full machine regressions.
 - [x] Add scripts/test_upgrade.py and explicit make upgrade-test; verify old shell data -> new kernel/old programs -> offline update -> new programs/data -> restart. Use a temporary clone/image and timeout cleanup only own QEMU.
 - [x] Fix troubleshooting update guidance and document TASKINFO physical-slot pagination. Record only actual evidence.
-- [ ] Run host-test/fmt/docs and upgrade test serially at low priority, get spec then quality review, commit/push and check CI. Never retag v0.4.0 or rebuild user's image.
+- [x] Run host-test/fmt/docs and upgrade test serially at low priority, get spec then quality review, commit/push and check CI. Never retag v0.4.0 or rebuild user's image.

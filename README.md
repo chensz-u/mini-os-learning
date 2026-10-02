@@ -68,7 +68,7 @@ M1 为 `v0.1.0` / `lesson-00`—`lesson-07`；M2 为 `v0.2.0` / `lesson-08`—`l
 | `make fs-image FORCE=1` | 显式清空并重建专用映像，先保存需要的数据 |
 | `make debug CASE=T08` | 暂停 QEMU，等待 GDB 的 1234 端口 |
 
-[v0.4 CI](https://github.com/chensz-u/mini-os-learning/actions/runs/37034741135) 已通过当前与两个历史版本检查；[v0.4.0 附件](https://github.com/chensz-u/mini-os-learning/releases/tag/v0.4.0)已解包校验、启动并验证重启持久性。
+[v0.4.1 CI](https://github.com/chensz-u/mini-os-learning/actions/runs/37036844807) 已通过当前、旧镜像升级和两个历史版本检查；[v0.4.1 附件](https://github.com/chensz-u/mini-os-learning/releases/tag/v0.4.1)已解包校验、启动并验证重启持久性。
 
 测试日志保存到 `tests/logs/`，最近一次调用的机器结果保存到 `build/results.json`。T02 是预期 panic；T07 的 spin 持续运行，由 runner 在三秒窗口后终止并按 observed-live 检查。宿主测试不代替机器执行，演示附件也不代替读者自己重跑。[M3 与历史版本 CI](https://github.com/chensz-u/mini-os-learning/actions/runs/36999692362) 已在 Ubuntu 22.04 / QEMU 6.2.0 通过；[v0.3.0 附件](https://github.com/chensz-u/mini-os-learning/releases/tag/v0.3.0)包含可运行内核、初始映像、固件与校验清单。
 

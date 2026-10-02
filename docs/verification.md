@@ -8,7 +8,7 @@
 
 `make upgrade-test` 在临时副本和独立镜像中实际完成五次 QEMU 启动：v0.3 程序写用户文件；当前内核运行旧镜像时 ls 返回 ENOENT；离线更新后 ls/ps/free、中文引号、完整八条 history 和自定义 note 的 fscheck 正常；重启读回用户内容且只读摘要不变；另验证空 note 的 fscheck。历史构建使用单独 target，避免不同源码快照共用产物目录时调用到旧工具。该测试已接入 CI。
 
-原手动 fs.img 的 SHA256 仍与本轮前相同；没有安装工具、重启 WSL 或停止其他项目。当前增量的远程 CI/附件状态以对应提交和发布页为准，本节先记录本地实测。
+原手动 fs.img 的 SHA256 仍与本轮前相同；没有安装工具、重启 WSL 或停止其他项目。提交 `7d2449ef0be21d6e64c46cf11bca9b4d653394ce` 的 [CI](https://github.com/chensz-u/mini-os-learning/actions/runs/37036844807) 全部成功，包括新增旧镜像升级检查与两个历史版本 job。[v0.4.1 附件](https://github.com/chensz-u/mini-os-learning/releases/tag/v0.4.1)从干净标签构建，解包后的全部摘要匹配，并实测空/自定义 note 的 fscheck、查询、中文引号写入及重启读回；上传后下载摘要与本地相同。
 
 ## v0.4 本地验证 — 2026-10-03
 
