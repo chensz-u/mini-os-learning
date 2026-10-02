@@ -1,0 +1,5 @@
+{
+  "image": "test-T11.img",
+  "sha256_after_write": "2ab95d9bb0aeb521f264e8658da6268f3a32efe020585c5519dcc008b3c8f32f",
+  "sha256_after_read": "2ab95d9bb0aeb521f264e8658da6268f3a32efe020585c5519dcc008b3c8f32f"
+}

@@ -37,7 +37,7 @@ def main():
     report(platform.system() == "Linux", "host", platform.system())
     report(sys.version_info >= (3, 8), "python3", platform.python_version())
     commands = [
-        "rustup", "rustc", "cargo", "make", "git", "qemu-system-riscv64",
+        "rustup", "rustc", "cargo", "make", "git", "rg", "qemu-system-riscv64",
         "riscv64-linux-gnu-objcopy", "riscv64-linux-gnu-readelf",
         "riscv64-linux-gnu-nm", "gdb-multiarch",
     ]

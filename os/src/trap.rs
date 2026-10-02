@@ -5,6 +5,7 @@ pub extern "C" fn trap_handler(ctx: &task::Context) -> *const task::Context {
     let cause: usize;
     let value: usize;
     unsafe {
+        crate::mm::bare();
         asm!("csrr {}, scause",out(reg) cause);
         asm!("csrr {}, stval",out(reg) value);
         task::TASKS[task::CURRENT].ctx = *ctx;
@@ -13,7 +14,9 @@ pub extern "C" fn trap_handler(ctx: &task::Context) -> *const task::Context {
                 task::TASKS[task::CURRENT].ctx.pc += 4;
                 let x = ctx.x;
                 let result = crate::syscall::dispatch(x[17], [x[10], x[11], x[12]]);
-                task::TASKS[task::CURRENT].ctx.x[10] = result as usize;
+                if !(x[17] == mini_abi::EXEC && result == 0) {
+                    task::TASKS[task::CURRENT].ctx.x[10] = result as usize;
+                }
                 task::next(x[17] == mini_abi::YIELD || x[17] == mini_abi::EXIT)
             }
             c if c == (1usize << 63) | 5 => {
@@ -28,8 +31,7 @@ pub extern "C" fn trap_handler(ctx: &task::Context) -> *const task::Context {
                     ctx.pc,
                     value
                 );
-                task::TASKS[task::CURRENT].state = task::State::Zombie;
-                task::TASKS[task::CURRENT].exit = -11;
+                task::exit_current(-11);
                 task::next(true)
             }
             _ => panic!("unexpected user trap cause={} pc={:#x}", cause, ctx.pc),

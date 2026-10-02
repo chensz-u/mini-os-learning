@@ -1,0 +1,21 @@
+param(
+    [ValidateSet('doctor','run','test','debug','build','fs-image','host-test','fmt','docs')]
+    [string]$Action = 'run',
+    [ValidateSet('shell','all','T01','T02','T03','T04','T05','T06','T07','T08','T09','T10','T11','T12','P01')]
+    [string]$Case = 'shell',
+    [string]$Distro = '',
+    [string]$LinuxUser = ''
+)
+$ErrorActionPreference = 'Stop'
+$ProjectRoot = Split-Path -Parent $PSScriptRoot
+if (-not $Distro) {
+    $Distros = @(& wsl.exe --list --quiet | ForEach-Object { ($_ -replace "`0", '').Trim() } | Where-Object { $_ -match '^Ubuntu' })
+    if ($Distros.Count -ne 1) { throw 'Specify -Distro with the name shown by wsl --list --verbose.' }
+    $Distro = $Distros[0]
+}
+$UserArgs = @()
+if ($LinuxUser) { $UserArgs = @('-u', $LinuxUser) }
+$LinuxHome = (& wsl.exe -d $Distro @UserArgs -- printenv HOME).Trim()
+if ($LASTEXITCODE -ne 0 -or -not $LinuxHome.StartsWith('/')) { throw 'Could not locate the Linux home directory.' }
+& wsl.exe -d $Distro @UserArgs --cd $ProjectRoot -- env "PATH=$LinuxHome/.cargo/bin:/usr/bin:/bin" make $Action "CASE=$Case"
+exit $LASTEXITCODE

@@ -1,0 +1,168 @@
+//! Create a regular-file easy-fs image explicitly; never run during normal boot.
+use easy_fs::{block_cache_sync_all, BlockDevice, EasyFileSystem, BLOCK_SZ};
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+const BLOCKS: u32 = 65536;
+const FILE_LIMIT: usize = 1024 * 1024;
+const TOTAL_LIMIT: usize = 24 * FILE_LIMIT;
+const ENTRY_LIMIT: usize = 64;
+
+struct Image(Mutex<File>);
+impl BlockDevice for Image {
+    fn read_block(&self, block: usize, bytes: &mut [u8]) {
+        assert!(block < BLOCKS as usize && bytes.len() == BLOCK_SZ);
+        let mut file = self.0.lock().unwrap();
+        file.seek(SeekFrom::Start((block * BLOCK_SZ) as u64))
+            .expect("image seek");
+        file.read_exact(bytes).expect("image read");
+    }
+    fn write_block(&self, block: usize, bytes: &[u8]) {
+        assert!(block < BLOCKS as usize && bytes.len() == BLOCK_SZ);
+        let mut file = self.0.lock().unwrap();
+        file.seek(SeekFrom::Start((block * BLOCK_SZ) as u64))
+            .expect("image seek");
+        file.write_all(bytes).expect("image write");
+    }
+}
+
+fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 27
+        && name != "."
+        && name != ".."
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+
+fn load_apps(directory: &Path, fixtures: bool) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let mut entries: Vec<_> = fs::read_dir(directory)
+        .map_err(|e| format!("app directory: {e}"))?
+        .collect::<Result<_, _>>()
+        .map_err(|e| e.to_string())?;
+    entries.sort_by_key(|e| e.file_name());
+    let mut files = Vec::new();
+    for entry in entries {
+        if !entry.file_type().map_err(|e| e.to_string())?.is_file() {
+            return Err(format!(
+                "app entry must be a regular file: {}",
+                entry.path().display()
+            ));
+        }
+        let name = entry
+            .file_name()
+            .into_string()
+            .map_err(|_| "app name must be ASCII".to_string())?;
+        if !valid_name(&name)
+            || name == "note.txt"
+            || (fixtures && matches!(name.as_str(), "badelf" | "data.txt"))
+        {
+            return Err(format!("invalid or reserved app name: {name}"));
+        }
+        let len = entry.metadata().map_err(|e| e.to_string())?.len();
+        if len > FILE_LIMIT as u64 {
+            return Err(format!("file size exceeds 1 MiB limit: {name}"));
+        }
+        let bytes = fs::read(entry.path()).map_err(|e| e.to_string())?;
+        if !bytes.starts_with(b"\x7fELF") {
+            return Err(format!("app is not ELF: {name}"));
+        }
+        files.push((name, bytes));
+    }
+    files.push(("note.txt".into(), Vec::new()));
+    if fixtures {
+        files.push(("badelf".into(), b"\x7fELFtruncated".to_vec()));
+        files.push((
+            "data.txt".into(),
+            b"ordinary data, not an executable\n".to_vec(),
+        ));
+    }
+    if files.len() > ENTRY_LIMIT || files.iter().map(|(_, b)| b.len()).sum::<usize>() > TOTAL_LIMIT
+    {
+        return Err("image quota limit: 64 entries and 24 MiB aggregate file data".into());
+    }
+    Ok(files)
+}
+
+fn run() -> Result<(), String> {
+    let mut args = std::env::args_os().skip(1);
+    let image_path = PathBuf::from(
+        args.next()
+            .ok_or("usage: fs-pack IMAGE APP_DIR [--force] [--test-fixtures]")?,
+    );
+    let app_dir = PathBuf::from(args.next().ok_or("missing app directory")?);
+    let mut force = false;
+    let mut fixtures = false;
+    for option in args {
+        match option.to_str() {
+            Some("--force") => force = true,
+            Some("--test-fixtures") => fixtures = true,
+            _ => return Err(format!("unknown option: {}", option.to_string_lossy())),
+        }
+    }
+    // Refuse all existing paths by default. --force only permits a regular file.
+    match fs::symlink_metadata(&image_path) {
+        Ok(metadata) => {
+            if !force {
+                return Err("image exists; use --force explicitly to replace it".into());
+            }
+            if !metadata.file_type().is_file() {
+                return Err("image must be a regular file, not a device or symlink".into());
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.to_string()),
+    }
+    // Validate all input before any existing image could be truncated.
+    let files = load_apps(&app_dir, fixtures)?;
+    if let Some(parent) = image_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let mut options = OpenOptions::new();
+    options.read(true).write(true);
+    if force {
+        options.create(true).truncate(true);
+    } else {
+        options.create_new(true);
+    }
+    let file = options.open(&image_path).map_err(|e| e.to_string())?;
+    file.set_len(BLOCKS as u64 * BLOCK_SZ as u64)
+        .map_err(|e| e.to_string())?;
+    let image = Arc::new(Image(Mutex::new(file)));
+    let device: Arc<dyn BlockDevice> = image.clone();
+    let filesystem = EasyFileSystem::create(device, BLOCKS, 1);
+    let root = EasyFileSystem::root_inode(&filesystem);
+    for (name, bytes) in &files {
+        let inode = root
+            .create(name)
+            .ok_or_else(|| format!("duplicate file: {name}"))?;
+        if !bytes.is_empty() && inode.write_at(0, bytes) != bytes.len() {
+            return Err(format!("short write: {name}"));
+        }
+    }
+    block_cache_sync_all();
+    let mut backing = image.0.lock().unwrap();
+    backing.flush().map_err(|e| e.to_string())?;
+    backing.sync_all().map_err(|e| e.to_string())?;
+    println!(
+        "[fs-image] {}: 32 MiB, {} files",
+        image_path.display(),
+        files.len()
+    );
+    Ok(())
+}
+
+fn main() {
+    if let Err(error) = run() {
+        eprintln!("fs-pack: {error}");
+        std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../../../os/src/fs.rs"]
+mod kernel_fs;

@@ -1,6 +1,8 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+pub mod elf;
+
 use core::ops::Range;
 
 /// Fixed-capacity queue failures.

@@ -1,4 +1,4 @@
-# M1 故障排查
+# 故障排查
 
 先记下所用标签、Linux 版本、工作目录、执行命令和第一条关键错误，再运行 `make doctor`。保留完整日志便于复核，分享时删去不相关的个人路径或凭据。
 
@@ -14,8 +14,12 @@
 | T01 出现 panic 或测试超时 | 查看 `tests/logs/T01.log` 或异常中的完整输出 | 回看最近修改，检查栈、BSS 和 SBI；先修 T01 再扩展功能 |
 | T02 显示 `KERNEL PANIC` | 同时检查 `intentional T02` 和正常完成标记缺席 | 这是本场景预期诊断；用 `make test CASE=T02` 检查完整约束 |
 | 栈顶地址变化 | 用 `riscv64-linux-gnu-nm -n build/kernel.elf` 看栈符号 | 修改段尺寸后地址可能变化，检查栈容量、范围和 `sp`，不要只改预期文字 |
-| `make run` 出现 `case=shell` | 查看 Makefile 的默认 CASE | M1 使用 `make run CASE=T01`；当前没有交互 shell |
+| `make run` 出现 `case=shell` | 查看所用版本和 Makefile 的默认 CASE | 当前 M3 会进入用户 shell；历史 M1/M2 使用显式 `CASE=T01`，没有交互 shell |
 | GDB 无法连接 1234 | 保持 `make debug CASE=T01` 所在终端运行 | 在另一 Linux 终端连接 `target remote :1234`，核对端口是否被占用 |
+| M3 提示没有文件系统或挂载失败 | 核对 `build/fs.img` 是否由本项目 packer 创建 | 使用 `make fs-image` 创建专用映像；已有数据先保存，重建才使用 `FORCE=1` |
+| 新源码的命令仍表现为旧版本 | 检查已有 `build/fs.img` 中的程序 | 正常构建保留磁盘；需要更新文件里的 ELF 时，保存数据后显式重建 |
+| 运行器缺少 shell 首条输出 | 查看 `tests/logs/T12.log` 的首次提示符 | 使用本版本等待 shell ready 的脚本；避免在固件初始化之前输入 |
+| T07 三秒后返回宿主 | 查看 peer、tick 和 `RESULT T07 observed` | 这是持续循环场景的受控终止，必须同时满足规定输出 |
 
 ## 区分构建和运行问题
 

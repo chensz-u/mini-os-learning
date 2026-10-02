@@ -1,0 +1,13 @@
+[package]
+name = "fs-pack"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+
+[dependencies]
+easy-fs = { path = "../../easy-fs" }
+
+[dev-dependencies]
+spin = "=0.9.9"
+virtio-drivers = "=0.1.0"
+mini-abi = { path = "../../abi" }

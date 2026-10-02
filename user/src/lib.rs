@@ -28,18 +28,64 @@ pub fn exit(code: i32) -> ! {
 pub fn getpid() -> isize {
     syscall(GETPID, [0; 3])
 }
-struct Console;
-impl Write for Console {
-    fn write_str(&mut self, s: &str) -> fmt::Result {
-        if write(1, s.as_bytes()) == s.len() as isize {
-            Ok(())
-        } else {
-            Err(fmt::Error)
+pub fn fork() -> isize {
+    syscall(FORK, [0; 3])
+}
+pub fn exec(command: &str) -> isize {
+    syscall(EXEC, [command.as_ptr() as usize, command.len(), 0])
+}
+pub fn waitpid(pid: usize, status: &mut i32) -> isize {
+    loop {
+        let r = syscall(WAITPID, [pid, status as *mut i32 as usize, 0]);
+        if r != EAGAIN {
+            return r;
         }
+        yield_now();
     }
 }
+pub unsafe fn arg<'a>(index: usize, argc: usize, argv: usize) -> Option<&'a str> {
+    if index >= argc {
+        return None;
+    }
+    let pointer = (argv as *const usize).add(index).read() as *const u8;
+    let mut len = 0;
+    while len < 256 && pointer.add(len).read() != 0 {
+        len += 1;
+    }
+    core::str::from_utf8(core::slice::from_raw_parts(pointer, len)).ok()
+}
 pub fn print(args: fmt::Arguments) {
-    let _ = Console.write_fmt(args);
+    struct Buffer {
+        data: [u8; 512],
+        len: usize,
+    }
+    impl Write for Buffer {
+        fn write_str(&mut self, s: &str) -> fmt::Result {
+            let count = core::cmp::min(s.len(), 512 - self.len);
+            self.data[self.len..self.len + count].copy_from_slice(&s.as_bytes()[..count]);
+            self.len += count;
+            if count < s.len() {
+                Err(fmt::Error)
+            } else {
+                Ok(())
+            }
+        }
+    }
+    let mut buffer = Buffer {
+        data: [0; 512],
+        len: 0,
+    };
+    let _ = buffer.write_fmt(args);
+    let _ = write(1, &buffer.data[..buffer.len]);
+}
+pub fn read(fd: usize, bytes: &mut [u8]) -> isize {
+    syscall(READ, [fd, bytes.as_mut_ptr() as usize, bytes.len()])
+}
+pub fn open(name: &str, flags: usize) -> isize {
+    syscall(OPEN, [name.as_ptr() as usize, name.len(), flags])
+}
+pub fn close(fd: usize) -> isize {
+    syscall(CLOSE, [fd, 0, 0])
 }
 #[macro_export]
 macro_rules! print { ($($a:tt)*) => { $crate::print(format_args!($($a)*)) }; }

@@ -16,3 +16,5 @@ pub const EINVAL: isize = -22;
 pub const ENOENT: isize = -2;
 pub const EBADF: isize = -9;
 pub const EAGAIN: isize = -11;
+pub const ENOSPC: isize = -28;
+pub const ENOMEM: isize = -12;

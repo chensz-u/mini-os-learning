@@ -8,12 +8,15 @@ def command(image=None):
             "-bios", str(ROOT / "bootloader/opensbi-riscv64.bin"), "-device",
             f"loader,file={ROOT / 'build/kernel.bin'},addr=0x80200000"]
     if image:
-        args += ["-global", "virtio-mmio.force-legacy=true", "-drive", f"file={image},if=none,format=raw,id=disk0",
+        args += ["-global", "virtio-mmio.force-legacy=true", "-drive", f"file={image},if=none,format=raw,id=disk0,cache=writethrough",
                  "-device", "virtio-blk-device,drive=disk0"]
     return args
 
 if __name__ == "__main__":
-    args = command()
+    case=sys.argv[1] if len(sys.argv)>1 else "shell"
+    if case in ["shell","T11","T12"] and not (ROOT/"build/fs.img").exists():
+        subprocess.run([sys.executable,str(ROOT/"scripts/fs_image.py"),"--apps","build/fs-apps"],check=True)
+    args = command(ROOT/"build/fs.img" if case in ["shell","T11","T12"] else None)
     if "--debug" in sys.argv:
         args += ["-S", "-s"]
         print("Connect: gdb-multiarch build/kernel.elf -ex 'target remote :1234'", flush=True)

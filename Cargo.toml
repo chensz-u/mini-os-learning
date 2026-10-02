@@ -1,5 +1,5 @@
 [workspace]
-members = ["os", "learning-core", "abi", "user"]
+members = ["os", "learning-core", "abi", "user", "easy-fs", "tools/fs-pack"]
 resolver = "2"
 
 [profile.dev]

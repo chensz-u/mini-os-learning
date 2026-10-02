@@ -1,0 +1,61 @@
+name: kernel-and-tutorial
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Linux tools and pinned Rust
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y qemu-system-misc binutils-riscv64-linux-gnu gdb-multiarch ripgrep
+          rustup toolchain install 1.85.0 --profile minimal --component rustfmt --component clippy
+          rustup target add riscv64gc-unknown-none-elf --toolchain 1.85.0
+          cargo fetch --locked
+      - name: Environment, host tests, formatting, tutorials
+        run: |
+          make doctor
+          make host-test
+          make fmt
+          make docs
+      - name: Real QEMU scenarios
+        run: make test
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: qemu-evidence
+          path: |
+            tests/logs/
+            build/results.json
+            build/T11-persistence.json
+          retention-days: 7
+  historical:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    strategy:
+      matrix:
+        tag: [v0.1.0, v0.2.0]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.tag }}
+      - name: Linux tools and pinned Rust
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y qemu-system-misc binutils-riscv64-linux-gnu gdb-multiarch ripgrep
+          rustup toolchain install 1.85.0 --profile minimal --component rustfmt --component clippy
+          rustup target add riscv64gc-unknown-none-elf --toolchain 1.85.0
+      - name: Historical host and QEMU checks
+        run: |
+          make doctor
+          make host-test
+          make test

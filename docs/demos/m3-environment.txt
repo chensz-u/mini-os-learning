@@ -1,0 +1,17 @@
+python3 scripts/doctor.py
+OK host: Linux
+OK python3: 3.8.10
+OK rustup: rustup 1.29.1 (d95a37b6a 2026-08-13)
+OK rustc: rustc 1.85.0 (4d91de4e4 2025-02-17)
+OK cargo: cargo 1.85.0 (d73d2caf9 2024-12-31)
+OK make: GNU Make 4.2.1
+OK git: git version 2.25.1
+OK rg: ripgrep 11.0.2
+OK qemu-system-riscv64: QEMU emulator version 4.2.1 (Debian 1:4.2-3ubuntu6.30)
+OK riscv64-linux-gnu-objcopy: GNU objcopy (GNU Binutils for Ubuntu) 2.34
+OK riscv64-linux-gnu-readelf: GNU readelf (GNU Binutils for Ubuntu) 2.34
+OK riscv64-linux-gnu-nm: GNU nm (GNU Binutils for Ubuntu) 2.34
+OK gdb-multiarch: GNU gdb (Ubuntu 9.2-0ubuntu1~20.04.2) 9.2
+OK target: riscv64gc-unknown-none-elf
+OK firmware SHA256: 8f67ffcb51092ed53f36ea9ac5add1dd760774ba112596edf43f27627814ee86
+doctor: ready

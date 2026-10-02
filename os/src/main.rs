@@ -1,7 +1,10 @@
 #![no_std]
 #![no_main]
+extern crate alloc;
 use core::arch::global_asm;
 mod console;
+mod fs;
+mod mm;
 mod sbi;
 mod syscall;
 mod task;
@@ -48,6 +51,14 @@ pub extern "C" fn rust_main() -> ! {
         panic!("intentional T02");
     }
     if CASE != "T01" {
+        mm::init();
+        if matches!(CASE, "T11" | "T12" | "shell") {
+            assert!(fs::init(), "missing or incompatible teaching disk");
+            println!("[fs] mounted image files={}", fs::root().ls().len());
+        }
+        if CASE == "T08" {
+            mm::self_test();
+        }
         task::init();
     }
     println!("RESULT T01 boot-ok");

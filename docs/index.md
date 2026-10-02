@@ -1,13 +1,13 @@
 # 中文教程索引
 
-当前提供 00—13 章与 L01—L08：M1 解释基础和启动，M2 解释用户程序、系统调用与任务调度。命令在仓库根目录的 Linux/WSL2 终端执行，QEMU 输出窗口还没有自己的命令行。基础章在同一仓库中学习，用宿主测试解释 Rust 和纯逻辑。
+当前提供 00—21 章与 L01—L15：M1 解释基础和启动，M2 解释用户程序与调度，M3 解释页、进程、文件与用户 shell。命令在仓库根目录的 Linux/WSL2 终端执行；M3 的 `mini-os>` 才接受用户命令，M1/M2 没有交互 shell。基础章用宿主测试解释 Rust 和纯逻辑。第一次复现读[快速开始](quickstart.md)。
 
-M1 快照为 `v0.1.0`，章节标签 `lesson-00` 至 `lesson-07`；M2 快照为 `v0.2.0`，章节标签 `lesson-08` 至 `lesson-13`。通过 `git tag --list` 核对存在的标签。每组章节共用该里程碑最终源码，阅读不同机制时从同一快照定位文件。切换前先保存自己的修改；实验用独立 worktree，不覆盖练习。
+M1 快照为 `v0.1.0`，章节标签 `lesson-00` 至 `lesson-07`；M2 快照为 `v0.2.0`，章节标签 `lesson-08` 至 `lesson-13`；M3 为 `v0.3.0`，章节标签 `lesson-14` 至 `lesson-21`。通过 `git tag --list` 核对存在的标签。每组章节共用该里程碑最终源码，阅读不同机制时从同一快照定位文件。切换前先保存自己的修改；实验用独立 worktree，不覆盖练习。M1/M2 源码在冻结标签中，当前 M3 主干中的 mm/task/syscall 已变化；旧章源码链接需在相应快照中阅读。
 
 ```sh
 git status --short
 git tag --list
-git switch --detach v0.1.0
+git worktree add --detach ../mini-os-M1 v0.1.0
 ```
 
 | 章节 | 阶段 / 章节标签 | 前置条件 | 运行入口 | 主要观察 |
@@ -26,10 +26,18 @@ git switch --detach v0.1.0
 | [11：暂停一段程序，要保存什么](lessons/11-trap-context.md) | 4 / `lesson-11` | 09—10；寄存器 | `make test CASE=T06` | 272 字节上下文与内核栈前提 |
 | [12：用户主动让出 CPU](lessons/12-yield-scheduling.md) | 4 / `lesson-12` | 10—11 | `make test CASE=T06` | 协作轮转与顺序断言 |
 | [13：任务不配合，时钟仍然切换它](lessons/13-timer-preemption.md) | 4 / `lesson-13` | 11—12 | `make test CASE=T07` | 10 ms 时钟、peer 进展与限时观察 |
+| [14：内核怎样分配内存](lessons/14-allocation.md) | 7A / `lesson-14` | 01—03、11—13 | `make test CASE=T08` | 堆与 Frame、受控耗尽、Drop 与重用 |
+| [15：程序的地址为什么要翻译](lessons/15-address-translation.md) | 7B / `lesson-15` | 14；位运算 | `make build CASE=T08` | Sv39 索引、ELF 权限、satp 与刷新 |
+| [16：不同程序的内存怎样隔开](lessons/16-memory-isolation.md) | 7B / `lesson-16` | 09、14—15 | `make test CASE=T08`、`CASE=T09` | 同 VA 不同值、完整跨页验证与保护 |
+| [17：程序怎样变成父子进程](lessons/17-process-lifecycle.md) | 8 / `lesson-17` | 11—16 | `make test CASE=T10`、`CASE=P01` | eager fork、exec、wait、六轮回收与孤儿 |
+| [18：磁盘先按块读写](lessons/18-block-device.md) | 9 / `lesson-18` | 14—17；环境 | `make test CASE=T11` | 专用映像、轮询 VirtIO、刷新边界 |
+| [19：从数据块到文件名](lessons/19-files-and-descriptors.md) | 9 / `lesson-19` | 09、17—18 | `make test CASE=T11`、`CASE=T12` | inode/fd/offset、模式错误与同映像重启 |
+| [20：把已有能力串成命令行](lessons/20-user-shell.md) | 10 / `lesson-20` | 09、17—19 | `make run`、`make test CASE=T12` | 用户 shell、参数、文件 ELF 与错误恢复 |
+| [21：复现、调试和完整演示](lessons/21-reproduce-and-debug.md) | 11 / `lesson-21` | 00—20 | `make doctor`、`make host-test`、`make test` | 证据、历史快照、调试与完整复现 |
 
 以上章节最低工具依赖统一为[环境说明](environment.md)中的 M1 组合；第 01 章的 C 例子还使用 `build-essential` 提供的 `cc`。M1 教材按概念拆章，基础与启动源码在同一个里程碑快照中对照阅读，标签不代表八套不同内核。
 
-各章包含动手入口与口述解释。展示阶段成果使用 [M1 演示](demos/m1-boot.md)和 [M2 演示](demos/m2-tasks.md)，接口查 [M2 syscall 表](design/syscalls.md)，环境问题查[环境说明](environment.md)和[故障排查](troubleshooting.md)。
+各章包含动手入口与口述解释。展示阶段成果使用 [M1 演示](demos/m1-boot.md)、[M2 演示](demos/m2-tasks.md)和 [M3 演示](demos/m3-shell-and-files.md)，机制查[内存](design/memory.md)、[进程](design/processes.md)、[文件](design/files.md)与[syscall 表](design/syscalls.md)，环境问题查[环境说明](environment.md)和[故障排查](troubleshooting.md)。
 
 ## 实验路线
 
@@ -45,5 +53,12 @@ git switch --detach v0.1.0
 | [L06：批处理故障](../labs/L06/README.md) | `lesson-13` | 运行与源码观察；非法指令、断点、下一任务 |
 | [L07：yield 顺序](../labs/L07/README.md) | `lesson-13` | starter / solution；协作与预期顺序失败 |
 | [L08：时钟抢占](../labs/L08/README.md) | `lesson-13` | 运行与源码观察；持续任务与 observed-live |
+| [L09：页分配耗尽与回收](../labs/L09/README.md) | `lesson-21` | 受控预算耗尽、地址唯一、释放重用 |
+| [L10：相同虚拟地址](../labs/L10/README.md) | `lesson-21` | 运行与源码观察；各自值与根页表 |
+| [L11：用户参数跨页](../labs/L11/README.md) | `lesson-21` | 合法跨页成功；起点有效但末页无效拒绝 |
+| [L12：父子进程](../labs/L12/README.md) | `lesson-21` | 父子返回值、eager copy、exec 23 |
+| [L13：结束进程的回收](../labs/L13/README.md) | `lesson-21` | exit 放页、wait 收结果、六次恢复 |
+| [L14：重启读文件](../labs/L14/README.md) | `lesson-21` | 同映像两次启动、内容与摘要 |
+| [L15：完整命令路径](../labs/L15/README.md) | `lesson-21` | shell→fork→文件 exec→exit→wait |
 
-14—21 章与 L09—L15 计划解释内存、进程、文件、命令行与完整复现；不属于 M2 已交付范围，后续实现并验证后再加入。M2 的物理槽位与 syscall 区间检查尚未实现 Sv39 地址空间隔离。
+L09—L15 为有界观察与解释实验，参考答案各在其 solution.md；不会要求读者一次补完整页表或驱动。当前 `make host-test` 运行 42 项核心、4 项文件层与 3 项 runner 回归；`make test` 运行 T01—T12 与 P01。结果仍须以自己实际输出为准。旧 M2 的物理槽位与区间检查不包含 Sv39 隔离，阅读时不要混用当前源码。

@@ -1,5 +1,10 @@
 use crate::{println, sbi, CASE};
+use alloc::{
+    string::{String, ToString},
+    sync::Arc,
+};
 use core::arch::asm;
+pub type FileHandle = Arc<spin::Mutex<crate::fs::OpenFile>>;
 include!(concat!(env!("OUT_DIR"), "/apps.rs"));
 pub const MAX_TASKS: usize = 8;
 pub const APP_BASE: usize = 0x81000000;
@@ -27,29 +32,46 @@ pub enum State {
     Running,
     Zombie,
 }
-#[derive(Clone, Copy)]
 pub struct Task {
     pub ctx: Context,
     pub state: State,
-    pub name: &'static str,
+    pub name: String,
     pub base: usize,
     pub exit: i32,
+    pub memory: Option<crate::mm::Memory>,
+    pub pid: usize,
+    pub parent: usize,
+    pub orphan: bool,
+    pub files: [Option<FileHandle>; 16],
 }
 impl Task {
     const fn empty() -> Self {
         Self {
             ctx: Context::zero(),
             state: State::Free,
-            name: "",
+            name: String::new(),
             base: 0,
             exit: 0,
+            memory: None,
+            pid: 0,
+            parent: 0,
+            orphan: false,
+            files: [const { None }; 16],
         }
     }
 }
-pub static mut TASKS: [Task; MAX_TASKS] = [Task::empty(); MAX_TASKS];
+pub static mut TASKS: [Task; MAX_TASKS] = [const { Task::empty() }; MAX_TASKS];
 pub static mut CURRENT: usize = 0;
 static mut TICKS: usize = 0;
 static mut OBSERVED: bool = false;
+static mut NEXT_PID: usize = 1;
+static mut INIT_FRAMES: usize = 0;
+pub fn paged() -> bool {
+    matches!(
+        CASE,
+        "T08" | "T09" | "T10" | "T11" | "T12" | "P01" | "shell"
+    )
+}
 
 fn word(elf: &[u8], off: usize) -> usize {
     usize::from_le_bytes(elf[off..off + 8].try_into().unwrap())
@@ -86,21 +108,48 @@ unsafe fn load(elf: &[u8], base: usize) -> Context {
 pub fn init() -> ! {
     unsafe {
         for (i, (name, elf)) in APPS.iter().enumerate() {
+            if matches!(CASE, "T10" | "T11" | "T12" | "shell") && i > 0 {
+                break;
+            }
             let base = APP_BASE + i * APP_SIZE;
+            let (ctx, memory) = if paged() {
+                let (mut mem, pc, sp, argv) =
+                    crate::mm::Memory::from_elf(elf, &[name]).expect("load initial ELF");
+                if CASE == "T09" && i == 0 {
+                    mem.map_data_page(0x400000).unwrap();
+                }
+                let mut ctx = Context::zero();
+                ctx.pc = pc;
+                ctx.x[2] = sp;
+                ctx.x[10] = 1;
+                ctx.x[11] = argv;
+                ctx.status = 1 << 5;
+                (ctx, Some(mem))
+            } else {
+                (load(elf, base), None)
+            };
             TASKS[i] = Task {
-                ctx: load(elf, base),
+                ctx,
                 state: State::Ready,
-                name,
+                name: (*name).to_string(),
                 base,
                 exit: 0,
+                memory,
+                pid: NEXT_PID,
+                parent: 0,
+                orphan: false,
+                files: [const { None }; 16],
             };
+            NEXT_PID += 1;
         }
-        if CASE == "T07" {
+        INIT_FRAMES = crate::mm::frame_count();
+        if CASE == "T07" || (paged() && !matches!(CASE, "T09" | "P01")) {
             arm_timer();
             asm!("csrs sie, {}", in(reg) 1usize<<5);
         }
         CURRENT = 0;
         TASKS[0].state = State::Running;
+        activate(0);
         extern "C" {
             fn enter_user(ctx: *const Context) -> !;
         }
@@ -117,11 +166,144 @@ pub unsafe fn next(rotate: bool) -> *const Context {
         if TASKS[index].state == State::Ready {
             CURRENT = index;
             TASKS[index].state = State::Running;
+            activate(index);
             return core::ptr::addr_of!(TASKS[index].ctx);
         }
     }
+    if paged() {
+        assert_eq!(crate::mm::frame_count(), 0);
+        println!("[resource] all frames reclaimed");
+    }
     println!("RESULT {} complete", CASE);
     sbi::shutdown()
+}
+unsafe fn activate(index: usize) {
+    if let Some(mem) = &TASKS[index].memory {
+        mem.activate();
+    } else {
+        crate::mm::bare();
+    }
+}
+pub unsafe fn exit_current(code: i32) {
+    TASKS[CURRENT].exit = code;
+    TASKS[CURRENT].state = State::Zombie;
+    TASKS[CURRENT].memory.take();
+    TASKS[CURRENT].files.fill(None);
+    println!("[task] {} exit={}", TASKS[CURRENT].name, code);
+    let pid = TASKS[CURRENT].pid;
+    for index in 0..MAX_TASKS {
+        if TASKS[index].parent == pid {
+            TASKS[index].parent = 0;
+            TASKS[index].orphan = true;
+            if TASKS[index].state == State::Zombie {
+                TASKS[index] = Task::empty();
+            }
+        }
+    }
+    let parent = TASKS[CURRENT].parent;
+    if TASKS[CURRENT].orphan
+        || (parent != 0
+            && !(0..MAX_TASKS).any(|i| {
+                TASKS[i].pid == parent && matches!(TASKS[i].state, State::Ready | State::Running)
+            }))
+    {
+        TASKS[CURRENT] = Task::empty();
+    }
+}
+pub unsafe fn fork_current() -> isize {
+    let Some(index) = (0..MAX_TASKS).find(|&i| TASKS[i].state == State::Free) else {
+        return mini_abi::EAGAIN;
+    };
+    let Some(mem) = &TASKS[CURRENT].memory else {
+        return mini_abi::ENOSYS;
+    };
+    let Ok(memory) = mem.clone_eager() else {
+        return mini_abi::EAGAIN;
+    };
+    let mut ctx = TASKS[CURRENT].ctx;
+    ctx.x[10] = 0;
+    let pid = NEXT_PID;
+    NEXT_PID += 1;
+    TASKS[index] = Task {
+        ctx,
+        state: State::Ready,
+        name: TASKS[CURRENT].name.clone(),
+        base: 0,
+        exit: 0,
+        memory: Some(memory),
+        pid,
+        parent: TASKS[CURRENT].pid,
+        orphan: false,
+        files: TASKS[CURRENT].files.clone(),
+    };
+    pid as isize
+}
+pub unsafe fn exec_current(command: &str) -> isize {
+    let args: alloc::vec::Vec<&str> = command.split_ascii_whitespace().collect();
+    let Some(name) = args.first() else {
+        return mini_abi::EINVAL;
+    };
+    let disk_program;
+    let bytes = if matches!(CASE, "T11" | "T12" | "shell") {
+        let Some(program) = crate::fs::read_program(name) else {
+            return mini_abi::ENOENT;
+        };
+        disk_program = program;
+        &disk_program[..]
+    } else {
+        let Some((_, bytes)) = APPS.iter().find(|(n, _)| n == name) else {
+            return mini_abi::ENOENT;
+        };
+        *bytes
+    };
+    let Ok((memory, pc, sp, argv)) = crate::mm::Memory::from_elf(bytes, &args) else {
+        return mini_abi::EINVAL;
+    };
+    let mut ctx = Context::zero();
+    ctx.pc = pc;
+    ctx.x[2] = sp;
+    ctx.x[10] = args.len();
+    ctx.x[11] = argv;
+    ctx.status = 1 << 5;
+    TASKS[CURRENT].memory = Some(memory);
+    TASKS[CURRENT].ctx = ctx;
+    TASKS[CURRENT].name = (*name).to_string();
+    0
+}
+pub unsafe fn wait_current(pid: usize, status: usize) -> isize {
+    let parent = TASKS[CURRENT].pid;
+    let matching: alloc::vec::Vec<usize> = (0..MAX_TASKS)
+        .filter(|&i| {
+            TASKS[i].state != State::Free
+                && TASKS[i].parent == parent
+                && (pid == usize::MAX || TASKS[i].pid == pid)
+        })
+        .collect();
+    if matching.is_empty() {
+        return -10;
+    }
+    let Some(index) = matching
+        .into_iter()
+        .find(|&i| TASKS[i].state == State::Zombie)
+    else {
+        return mini_abi::EAGAIN;
+    };
+    let mem = TASKS[CURRENT].memory.as_ref().unwrap();
+    if mem
+        .copy_out(status, &TASKS[index].exit.to_le_bytes())
+        .is_err()
+    {
+        return mini_abi::EFAULT;
+    }
+    let result = TASKS[index].pid;
+    TASKS[index] = Task::empty();
+    if CASE == "T10" {
+        let frames = crate::mm::frame_count();
+        let baseline = INIT_FRAMES;
+        assert_eq!(frames, baseline);
+        println!("[resource] baseline restored frames={}", frames);
+    }
+    result as isize
 }
 pub fn arm_timer() {
     let time: usize;

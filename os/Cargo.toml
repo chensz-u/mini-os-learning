@@ -6,3 +6,7 @@ edition = "2021"
 [dependencies]
 mini-abi = { path = "../abi" }
 learning-core = { path = "../learning-core" }
+buddy_system_allocator = "=0.9.1"
+easy-fs = { path = "../easy-fs" }
+spin = "=0.9.9"
+virtio-drivers = "=0.1.0"
