@@ -1,0 +1,54 @@
+#![no_std]
+#![no_main]
+use core::arch::global_asm;
+mod console;
+mod sbi;
+include!(concat!(env!("OUT_DIR"), "/config.rs"));
+global_asm!(include_str!("entry.S"));
+
+static mut ZERO_PROBE: usize = 0;
+static mut DATA_PROBE: usize = 0x1234;
+
+#[no_mangle]
+pub extern "C" fn rust_main() -> ! {
+    extern "C" {
+        static mut sbss: u8;
+        static mut ebss: u8;
+        static boot_stack_top: u8;
+        static boot_stack_bottom: u8;
+    }
+    unsafe {
+        let start = core::ptr::addr_of_mut!(sbss);
+        let end = core::ptr::addr_of_mut!(ebss);
+        core::ptr::write_bytes(start, 0, end as usize - start as usize);
+    }
+    println!("[boot] mini-os-learning case={}", CASE);
+    let sp: usize;
+    unsafe {
+        core::arch::asm!("mv {}, sp", out(reg) sp);
+    }
+    assert!((core::ptr::addr_of!(boot_stack_bottom) as usize
+        ..core::ptr::addr_of!(boot_stack_top) as usize)
+        .contains(&sp));
+    println!(
+        "[boot] stack ready sp={:#x} top={:#x}",
+        sp,
+        core::ptr::addr_of!(boot_stack_top) as usize
+    );
+    unsafe {
+        assert_eq!(core::ptr::addr_of!(ZERO_PROBE).read_volatile(), 0);
+        assert_eq!(core::ptr::addr_of!(DATA_PROBE).read_volatile(), 0x1234);
+    }
+    println!("[boot] static init ok");
+    if CASE == "T02" {
+        panic!("intentional T02");
+    }
+    println!("RESULT T01 boot-ok");
+    sbi::shutdown()
+}
+
+#[panic_handler]
+fn panic(info: &core::panic::PanicInfo) -> ! {
+    println!("KERNEL PANIC: {}", info);
+    sbi::shutdown()
+}

@@ -1,0 +1,9 @@
+/target/
+**/target/
+learning-core/Cargo.lock
+/build/
+/tests/logs/
+/.codex/
+*.img
+__pycache__/
+*.pyc

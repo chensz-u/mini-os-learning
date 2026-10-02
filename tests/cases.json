@@ -1,0 +1,4 @@
+{
+  "T01": {"required": ["[boot] mini-os-learning", "[boot] stack ready", "[boot] static init ok", "RESULT T01 boot-ok"], "forbidden": ["KERNEL PANIC"], "timeout": 10},
+  "T02": {"required": ["KERNEL PANIC", "intentional T02"], "forbidden": ["RESULT T01"], "timeout": 10}
+}

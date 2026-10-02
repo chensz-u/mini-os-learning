@@ -1,0 +1,11 @@
+[workspace]
+members = ["os", "learning-core"]
+resolver = "2"
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+debug = true
+opt-level = 2
