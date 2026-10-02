@@ -1,5 +1,5 @@
 [workspace]
-members = ["os", "learning-core"]
+members = ["os", "learning-core", "abi", "user"]
 resolver = "2"
 
 [profile.dev]

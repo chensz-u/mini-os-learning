@@ -1,4 +1,9 @@
 {
   "T01": {"required": ["[boot] mini-os-learning", "[boot] stack ready", "[boot] static init ok", "RESULT T01 boot-ok"], "forbidden": ["KERNEL PANIC"], "timeout": 10},
-  "T02": {"required": ["KERNEL PANIC", "intentional T02"], "forbidden": ["RESULT T01"], "timeout": 10}
+  "T02": {"required": ["KERNEL PANIC", "intentional T02"], "forbidden": ["RESULT T01"], "timeout": 10},
+  "T03": {"required": ["USER hello sum=30", "[task] hello exit=7", "RESULT T03 complete"], "forbidden": ["KERNEL PANIC", "[fault]"], "timeout": 15},
+  "T04": {"required": ["USER badsys unknown=-38 invalid=-14 overflow=-14", "RESULT T04 complete"], "forbidden": ["KERNEL PANIC", "[fault]"], "timeout": 15},
+  "T05": {"required": ["USER batch A", "[fault] fault", "[fault] breakpoint cause=3", "USER batch D", "RESULT T05 complete"], "ordered": ["USER batch A", "[fault] fault", "[fault] breakpoint", "USER batch D"], "forbidden": ["KERNEL PANIC"], "timeout": 15},
+  "T06": {"required": ["A1", "B1", "A2", "B2", "A3", "B3", "RESULT T06 complete"], "ordered": ["A1", "B1", "A2", "B2", "A3", "B3"], "forbidden": ["KERNEL PANIC", "[fault]"], "timeout": 15},
+  "T07": {"required": ["USER spin start", "USER peer complete", "[task] peer exit=0", "[timer] tick=3", "RESULT T07 observed"], "forbidden": ["KERNEL PANIC", "[fault]"], "mode": "observed-live", "timeout": 3}
 }

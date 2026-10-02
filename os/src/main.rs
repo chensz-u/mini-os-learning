@@ -3,8 +3,12 @@
 use core::arch::global_asm;
 mod console;
 mod sbi;
+mod syscall;
+mod task;
+mod trap;
 include!(concat!(env!("OUT_DIR"), "/config.rs"));
 global_asm!(include_str!("entry.S"));
+global_asm!(include_str!("trap.S"));
 
 static mut ZERO_PROBE: usize = 0;
 static mut DATA_PROBE: usize = 0x1234;
@@ -42,6 +46,9 @@ pub extern "C" fn rust_main() -> ! {
     println!("[boot] static init ok");
     if CASE == "T02" {
         panic!("intentional T02");
+    }
+    if CASE != "T01" {
+        task::init();
     }
     println!("RESULT T01 boot-ok");
     sbi::shutdown()

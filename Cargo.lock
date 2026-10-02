@@ -7,5 +7,21 @@ name = "learning-core"
 version = "0.1.0"
 
 [[package]]
+name = "mini-abi"
+version = "0.1.0"
+
+[[package]]
 name = "mini-os"
 version = "0.1.0"
+dependencies = [
+ "learning-core",
+ "mini-abi",
+]
+
+[[package]]
+name = "mini-user"
+version = "0.1.0"
+dependencies = [
+ "learning-core",
+ "mini-abi",
+]

@@ -8,12 +8,20 @@ from run import command
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 def verify(case, text, rules):
+    if "USER PANIC" in text:
+        raise AssertionError(f"{case}: unexpected user panic")
     for marker in rules["required"]:
         if marker not in text:
             raise AssertionError(f"{case}: missing {marker!r}")
     for marker in rules.get("forbidden", []):
         if marker in text:
             raise AssertionError(f"{case}: forbidden {marker!r}")
+    cursor = 0
+    for marker in rules.get("ordered", []):
+        found = text.find(marker, cursor)
+        if found < 0:
+            raise AssertionError(f"{case}: wrong order, expected {marker!r}")
+        cursor = found + len(marker)
 
 def run(case, rules):
     build(case)
@@ -29,9 +37,12 @@ def run(case, rules):
     logs = ROOT / "tests/logs"
     logs.mkdir(parents=True, exist_ok=True)
     (logs / f"{case}.log").write_text(text)
-    if timed_out:
+    live = rules.get("mode") == "observed-live"
+    if timed_out and not live:
         raise AssertionError(f"{case}: timeout, see tests/logs/{case}.log")
-    if proc.returncode != 0:
+    if live and not timed_out:
+        raise AssertionError(f"{case}: expected a continuing user task")
+    if proc.returncode != 0 and not (live and timed_out):
         raise AssertionError(f"{case}: QEMU exit {proc.returncode}, see tests/logs/{case}.log")
     verify(case, text, rules)
     print(f"{case}: verified", flush=True)
