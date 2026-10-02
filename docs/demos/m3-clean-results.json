@@ -1,0 +1,67 @@
+[
+  {
+    "case": "T01",
+    "status": "passed",
+    "log": "tests/logs/T01.log"
+  },
+  {
+    "case": "T02",
+    "status": "passed",
+    "log": "tests/logs/T02.log"
+  },
+  {
+    "case": "T03",
+    "status": "passed",
+    "log": "tests/logs/T03.log"
+  },
+  {
+    "case": "T04",
+    "status": "passed",
+    "log": "tests/logs/T04.log"
+  },
+  {
+    "case": "T05",
+    "status": "passed",
+    "log": "tests/logs/T05.log"
+  },
+  {
+    "case": "T06",
+    "status": "passed",
+    "log": "tests/logs/T06.log"
+  },
+  {
+    "case": "T07",
+    "status": "passed",
+    "log": "tests/logs/T07.log"
+  },
+  {
+    "case": "T08",
+    "status": "passed",
+    "log": "tests/logs/T08.log"
+  },
+  {
+    "case": "T09",
+    "status": "passed",
+    "log": "tests/logs/T09.log"
+  },
+  {
+    "case": "T10",
+    "status": "passed",
+    "log": "tests/logs/T10.log"
+  },
+  {
+    "case": "T11",
+    "status": "passed",
+    "log": "tests/logs/T11.log"
+  },
+  {
+    "case": "P01",
+    "status": "passed",
+    "log": "tests/logs/P01.log"
+  },
+  {
+    "case": "T12",
+    "status": "passed",
+    "log": "tests/logs/T12.log"
+  }
+]

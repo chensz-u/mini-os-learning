@@ -65,7 +65,7 @@ M1 为 `v0.1.0` / `lesson-00`—`lesson-07`；M2 为 `v0.2.0` / `lesson-08`—`l
 | `make fs-image FORCE=1` | 显式清空并重建专用映像，先保存需要的数据 |
 | `make debug CASE=T08` | 暂停 QEMU，等待 GDB 的 1234 端口 |
 
-测试日志保存到 `tests/logs/`，最近一次调用的机器结果保存到 `build/results.json`。T02 是预期 panic；T07 的 spin 持续运行，由 runner 在三秒窗口后终止并按 observed-live 检查。宿主测试不代替机器执行，演示附件也不代替读者自己重跑。CI 工作流使用 Ubuntu 22.04，远程是否通过须看该次 Actions 结果。
+测试日志保存到 `tests/logs/`，最近一次调用的机器结果保存到 `build/results.json`。T02 是预期 panic；T07 的 spin 持续运行，由 runner 在三秒窗口后终止并按 observed-live 检查。宿主测试不代替机器执行，演示附件也不代替读者自己重跑。[M3 与历史版本 CI](https://github.com/chensz-u/mini-os-learning/actions/runs/36999692362) 已在 Ubuntu 22.04 / QEMU 6.2.0 通过；[v0.3.0 附件](https://github.com/chensz-u/mini-os-learning/releases/tag/v0.3.0)包含可运行内核、初始映像、固件与校验清单。
 
 正常构建更新用户 ELF，但不改已有磁盘里的程序。需要更新映像时显式重建；T11/T12 使用独立 test 映像，不覆盖手动 fs.img。文件容量与接口边界见[文件设计](docs/design/files.md)。
 

@@ -17,7 +17,7 @@
 | 固件 SHA256 | `8f67ffcb51092ed53f36ea9ac5add1dd760774ba112596edf43f27627814ee86` |
 | 块设备 | legacy virtio-mmio，virtio-drivers 0.1.0，32 MiB 专用映像 |
 
-实际工具记录见 [m3-environment.txt](demos/m3-environment.txt)。CI 工作流配置 Ubuntu 22.04；远程对应的 QEMU/工具版本与执行结果须以 Actions 日志确认，本地通过不等于 CI 已通过。其他 QEMU 版本先运行完整测试，尤其 T11/T12，不从版本较新推断兼容。
+实际工具记录见 [m3-environment.txt](demos/m3-environment.txt)。[GitHub CI](https://github.com/chensz-u/mini-os-learning/actions/runs/36999692362) 已在 Ubuntu 22.04、Rust 1.85.0、QEMU 6.2.0 下通过完整 M3 和历史 M1/M2 检查；[远端工具输出](demos/ci-environment.txt)单独记录。其他 QEMU 版本先运行完整测试，尤其 T11/T12，不从版本较新推断兼容。
 
 固件调用使用 legacy SBI console/timer/shutdown，文件输入也用 legacy getchar；不直接替换成只支持其他扩展的固件。来源与许可见 [THIRD_PARTY](../THIRD_PARTY.md)，机制参考 [OpenSBI](https://github.com/riscv-software-src/opensbi)与 [QEMU virt](https://www.qemu.org/docs/master/system/riscv/virt.html)。
 

@@ -29,6 +29,18 @@ T11 同时要求第二次只读后的映像摘要与第一次写后摘要一致�
 
 本地检查确认 22 章教程、15 个实验、Markdown 代码块配对和文档链接可达。M1/M2 的四组 starter/solution 补丁已执行检查、故障观察与恢复；M3 实验对应上表已执行的内存、进程、文件和命令路径。参考答案解释已有源码与结果，不声称另有未经执行的实现。
 
-代码格式检查通过。历史里程碑使用各自的源码标签，后续独立目录复现、GitHub CI 与目标页面图示检查结果将在实际完成后补充。本项目尚未组织外部学生试读，文字清晰度与教学效果不由这些机器检查自动证明。
+代码格式检查通过。本项目尚未组织外部学生试读，文字清晰度与教学效果不由这些机器检查自动证明。
+
+## 独立复现与远程验证
+
+在 Linux 原生文件系统新克隆 `v0.3.0` 对应提交 `15d93539c5d852d340eb0970c0ddef07d213eab0`，重新执行 doctor、fmt、docs、host-test、完整 test，全部通过；[该次 13 场景结果](demos/m3-clean-results.json)记录实际覆盖项。另一独立克隆先后检出 v0.1.0 和 v0.2.0，分别重新运行全部对应宿主/QEMU 测试，均通过。
+
+[GitHub CI](https://github.com/chensz-u/mini-os-learning/actions/runs/36999692362) 的完整 M3 job 和两个历史版本 job 全部成功。远端为 Ubuntu 22.04、Python 3.10.12、Rust 1.85.0、QEMU 6.2.0；[工具输出](demos/ci-environment.txt)与本地 4.2.1 环境分别记录，不把一次成功推广为所有版本兼容。
+
+三个里程碑附件均由相应干净标签重新构建。M1/M2 附件使用 T01 启动演示；M3 使用 shell 内核与新生成的独立初始映像。已逐个解包、检查内部全部 SHA256、在 QEMU 启动；M3 另执行 hello、sum、writefile、cat 与 shutdown。上传后再从 GitHub 下载三个压缩包，摘要全部匹配。附件与说明见[三个版本发布页](https://github.com/chensz-u/mini-os-learning/releases)。
+
+在已登录的 GitHub 目标页面逐一检查了 00、05、06、20 章及 memory、processes、files 设计页的全部 7 张 Mermaid 图，均完成渲染；页表图和状态图另作视觉核对。没有以本地代码块配对检查代替 GitHub 页面验收。
+
+历史启动内核另在 QEMU `-S -s` 下连接 GDB，依次停在 `_start` 和 `rust_main`，检查 sp、pc、栈底/栈顶后继续到正常关闭。第 06 章当前修订补充 `set language c`，使两条 C 类型转换表达式能在 Rust 调试帧下正确解析；旧标签保持原样，调试步骤以当前修订说明为准。
 
 文件持久性仅验证正常 close/exit/shutdown 后重新挂载。当前没有多核、浮点现场、网络、GUI、完整 POSIX 或突然断电恢复。

@@ -1,0 +1,18 @@
+GitHub Actions source commit: 15d93539c5d852d340eb0970c0ddef07d213eab0
+https://github.com/chensz-u/mini-os-learning/actions/runs/36999692362
+
+2026-10-02T11:14:14.3890478Z OK host: Linux
+2026-10-02T11:14:14.3913874Z OK python3: 3.10.12
+2026-10-02T11:14:14.4345144Z OK rustup: rustup 1.29.1 (d95a37b6a 2026-08-13)
+2026-10-02T11:14:14.4345697Z OK rustc: rustc 1.85.0 (4d91de4e4 2025-02-17)
+2026-10-02T11:14:14.4346208Z OK cargo: cargo 1.85.0 (d73d2caf9 2024-12-31)
+2026-10-02T11:14:14.4346678Z OK make: GNU Make 4.3
+2026-10-02T11:14:14.4347052Z OK git: git version 2.55.0
+2026-10-02T11:14:14.4347449Z OK rg: ripgrep 13.0.0
+2026-10-02T11:14:14.4348082Z OK qemu-system-riscv64: QEMU emulator version 6.2.0 (Debian 1:6.2+dfsg-2ubuntu6.31)
+2026-10-02T11:14:14.4349071Z OK riscv64-linux-gnu-objcopy: GNU objcopy (GNU Binutils for Ubuntu) 2.38
+2026-10-02T11:14:14.4349918Z OK riscv64-linux-gnu-readelf: GNU readelf (GNU Binutils for Ubuntu) 2.38
+2026-10-02T11:14:14.4350724Z OK riscv64-linux-gnu-nm: GNU nm (GNU Binutils for Ubuntu) 2.38
+2026-10-02T11:14:14.4351428Z OK gdb-multiarch: GNU gdb (Ubuntu 12.1-0ubuntu1~22.04.2) 12.1
+2026-10-02T11:14:14.4352028Z OK target: riscv64gc-unknown-none-elf
+2026-10-02T11:14:14.4352772Z OK firmware SHA256: 8f67ffcb51092ed53f36ea9ac5add1dd760774ba112596edf43f27627814ee86

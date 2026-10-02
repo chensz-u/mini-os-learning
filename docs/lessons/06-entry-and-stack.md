@@ -43,11 +43,14 @@ x/4i $pc
 break *rust_main
 continue
 info registers sp pc
+set language c
 p/x (unsigned long)&boot_stack_bottom
 p/x (unsigned long)&boot_stack_top
 continue
 quit
 ```
+
+`set language c` 只切换 GDB 的表达式解析器，让下面两条 C 类型转换能执行；不改变内核。GDB 若提示当前语言与 Rust 帧不匹配，这是该设置的提示。
 
 第一次断点应到 `_start`，地址为 `0x80200000`；第二次到 Rust 函数第一条指令，`sp` 应已设置为栈顶。原始 M1 栈底 `0x80205000`、栈顶 `0x80215000`，共 64 KiB。进入函数栈帧后 `sp` 可能向低地址移动，要按断点位置解释观察结果。结束运行后模拟器关机，GDB 可能报告远端连接关闭。
 
