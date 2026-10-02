@@ -12,9 +12,11 @@
 
 原主目录的手动 `build/fs.img` 在测试前后 SHA256 相同。Windows 中创建的独立 worktree 使用相对 Git 指针，已确认 Windows 与 WSL 都可读；不修改共享 Git 配置。
 
-v0.4 的远程检查以 [Actions](https://github.com/chensz-u/mini-os-learning/actions) 对应提交为准，本节的本地结果不代替 CI。页片段复制的实际速度倍数没有测量；任意堆 OOM、损坏元数据、强停恢复、内核阻塞/抢占仍不在本轮能力范围。
+提交 `ade05e3b2efb4d2dbb7e2feffa73fc41f0b95b2a` 的 [GitHub CI](https://github.com/chensz-u/mini-os-learning/actions/runs/37034741135) 已成功：当前版本检查与 v0.1/v0.2 历史版本检查均通过。页片段复制的实际速度倍数没有测量；任意堆 OOM、损坏元数据、强停恢复、内核阻塞/抢占仍不在本轮能力范围。
 
-L16/L17 在独立副本中实际执行 starter → 预期失败 → solution → 恢复：L16 的两个引号解析测试失败后通过；L17 的 T13 请求长度断言失败后通过，源码差异恢复为空。Windows PowerShell 的 `-LowImpact` doctor 入口另行实测。
+L16/L17 在独立副本中实际执行 starter → 预期失败 → solution → 恢复：L16 的两个引号解析测试失败后通过；L17 的 T13 请求长度断言失败后通过，源码差异恢复为空。Windows PowerShell 的 `-LowImpact` doctor 入口已实测通过。
+
+[v0.4.0 附件](https://github.com/chensz-u/mini-os-learning/releases/tag/v0.4.0)从干净标签重新构建，解包后全部内部摘要匹配；真实 QEMU 执行 ls/ps/free、中文引号写文件，正常关闭后重启读回。第二次只读后的磁盘摘要不变。上传后重新下载的附件摘要与本地相同。
 
 ## M3 已发布快照的验证
 
