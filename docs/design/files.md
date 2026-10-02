@@ -1,6 +1,6 @@
 # M3 块设备、文件和描述符设计
 
-本页对应 M3 `v0.3.0`。源码入口为 [fs.rs](../../os/src/fs.rs)、[syscall.rs](../../os/src/syscall.rs)、[fs-pack](../../tools/fs-pack/src/main.rs)、[fs_image.py](../../scripts/fs_image.py)，上游复用范围见 [THIRD_PARTY](../../THIRD_PARTY.md)和 [easy-fs 接入记录](../../easy-fs/UPSTREAM.md)。
+本页描述当前 v0.4 文件接口；原 M3 快照为 `v0.3.0`，v0.4 增加目录查询和保留数据的应用更新。源码入口为 [fs.rs](../../os/src/fs.rs)、[syscall.rs](../../os/src/syscall.rs)、[fs-pack](../../tools/fs-pack/src/main.rs)、[fs_image.py](../../scripts/fs_image.py)，上游复用范围见 [THIRD_PARTY](../../THIRD_PARTY.md)和 [easy-fs 接入记录](../../easy-fs/UPSTREAM.md)。
 
 ## 从宿主映像到文件
 
@@ -36,12 +36,12 @@ open 的 flags 低两位：0 只读、1 只写、2 读写，3 无效；512 创�
 | --- | --- | --- |
 | open | 返回 3—15 中空槽 fd | ENOENT、EINVAL、EMFILE；创建超根项限额 ENOSPC |
 | read | 字节数，文件 EOF 为 0 | EBADF、EFAULT、ENOMEM；请求超过 64 KiB：EINVAL |
-| write | 字节数 | EBADF、EFAULT、ENOMEM；普通文件请求超过 64 KiB：EINVAL；增长越限额 ENOSPC |
+| write | 字节数 | EBADF、EFAULT、ENOMEM；文件及终端请求超过 64 KiB：EINVAL；增长越限额 ENOSPC |
 | close | 0，并刷新块缓存 | fd=0—2、越界或已关闭：EBADF |
 
 stdin=0 从 legacy SBI 取一个字节；无输入返回 0，由 shell yield 重试。stdout/stderr=1/2 逐块复制并输出；不是磁盘文件。用户参数方向分别用 Memory 的读/写权限检查；坏范围拒绝后不调用 inode 操作。
 
-表中每项是 `Arc<Mutex<OpenFile>>`。父子 fork 继承同一个对象并共享 offset；新 open 独立建立 offset。close 只清本进程的一项，exit 清全部普通项；成功 exec 保留表。没有 seek、unlink、dup、close-on-exec 或目录查询 syscall。
+表中每项是 `Arc<Mutex<OpenFile>>`。父子 fork 继承同一个对象并共享 offset；新 open 独立建立 offset。close 只清本进程的一项，exit 清全部普通项；成功 exec 保留表。v0.4 提供只读 READDIR 查询；没有 seek、unlink、dup 或 close-on-exec。
 
 ## 容量与持久性
 

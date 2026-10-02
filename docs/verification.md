@@ -1,5 +1,23 @@
 # 验证记录
 
+## v0.4 本地验证 — 2026-10-03
+
+仍使用已配置的 WSL Ubuntu 20.04、Rust 1.85.0 和 QEMU 4.2.1。独立工作目录与 Cargo target，低优先级、单核亲和性及单构建任务；没有安装工具、重启 WSL 或停止其他项目。
+
+`make host-test`：44 项 learning-core、10 项文件/打包/更新 Rust 测试，以及 11 项 Python 回归全部通过。更新测试中另有一个被父测试实际调用的 ignored 子进程夹具，不计作独立用例。`make fmt` 通过；文档检查为 22 章、17 实验、75 文档，本地链接有效。
+
+完整 `make test` 的 T01—T13 与 P01 共 14 场景全部通过。T08 新增受控页耗尽时 ELF 装载 ENOMEM、坏 ELF EINVAL；T12 新增引号/UTF-8/空参数、UTF-8 退格、只读查询及无效缓冲区、八条 history；T13 填满八个进程槽、回收七个子进程再重用，十三个 fd 用满后 close/reopen，超限 console 返回 EINVAL，最后 Frame 为零。
+
+宿主更新测试验证替换、添加及缩短程序后用户文件仍在；普通数据文件同名、目录/总数据配额用满、非法输入/布局/选项、符号链接都拒绝，原映像字节不变。Python 回归启动独立暂停的 QEMU，确认其 OFD 映像锁与更新入口的 POSIX 锁冲突，更新被拒绝。
+
+原主目录的手动 `build/fs.img` 在测试前后 SHA256 相同。Windows 中创建的独立 worktree 使用相对 Git 指针，已确认 Windows 与 WSL 都可读；不修改共享 Git 配置。
+
+v0.4 的远程检查以 [Actions](https://github.com/chensz-u/mini-os-learning/actions) 对应提交为准，本节的本地结果不代替 CI。页片段复制的实际速度倍数没有测量；任意堆 OOM、损坏元数据、强停恢复、内核阻塞/抢占仍不在本轮能力范围。
+
+L16/L17 在独立副本中实际执行 starter → 预期失败 → solution → 恢复：L16 的两个引号解析测试失败后通过；L17 的 T13 请求长度断言失败后通过，源码差异恢复为空。Windows PowerShell 的 `-LowImpact` doctor 入口另行实测。
+
+## M3 已发布快照的验证
+
 2026-10-02，在 WSL2 Ubuntu 20.04、Rust 1.85.0、QEMU 4.2.1、单 hart 的 RISC-V64 virt 中执行。完整工具版本与固件摘要见[环境实测](demos/m3-environment.txt)。记录覆盖本项目的有界教学工作负载。
 
 ## 已执行的功能检查

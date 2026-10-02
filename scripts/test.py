@@ -72,9 +72,10 @@ def boot(case, rules, image=None, stdin=None, suffix=""):
 def run(case,rules):
     build(case)
     image=None
-    if case in ["T11","T12"]:
+    if case in ["T11","T12","T13"]:
         image=ROOT/"build"/f"test-{case}.img"
-        subprocess.run([sys.executable,str(ROOT/"scripts/fs_image.py"),"--image",str(image),"--apps","build/fs-apps","--force","--test-fixtures"],check=True)
+        fixtures = ["--test-fixtures"] if case in ["T11", "T12"] else []
+        subprocess.run([sys.executable,str(ROOT/"scripts/fs_image.py"),"--image",str(image),"--apps","build/fs-apps","--force"] + fixtures,check=True)
     if case=="T11":
         import hashlib
         combined=[];hashes=[]

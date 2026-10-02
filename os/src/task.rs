@@ -1,8 +1,5 @@
 use crate::{println, sbi, CASE};
-use alloc::{
-    string::{String, ToString},
-    sync::Arc,
-};
+use alloc::sync::Arc;
 use core::arch::asm;
 pub type FileHandle = Arc<spin::Mutex<crate::fs::OpenFile>>;
 include!(concat!(env!("OUT_DIR"), "/apps.rs"));
@@ -32,10 +29,38 @@ pub enum State {
     Running,
     Zombie,
 }
+#[derive(Clone, Copy)]
+pub struct Name {
+    bytes: [u8; 32],
+    len: usize,
+}
+impl Name {
+    const fn empty() -> Self {
+        Self {
+            bytes: [0; 32],
+            len: 0,
+        }
+    }
+    fn new(name: &str) -> Self {
+        assert!(name.len() <= 27);
+        let mut result = Self::empty();
+        result.bytes[..name.len()].copy_from_slice(name.as_bytes());
+        result.len = name.len();
+        result
+    }
+    pub fn bytes(&self) -> [u8; 32] {
+        self.bytes
+    }
+}
+impl core::fmt::Display for Name {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(core::str::from_utf8(&self.bytes[..self.len]).unwrap())
+    }
+}
 pub struct Task {
     pub ctx: Context,
     pub state: State,
-    pub name: String,
+    pub name: Name,
     pub base: usize,
     pub exit: i32,
     pub memory: Option<crate::mm::Memory>,
@@ -49,7 +74,7 @@ impl Task {
         Self {
             ctx: Context::zero(),
             state: State::Free,
-            name: String::new(),
+            name: Name::empty(),
             base: 0,
             exit: 0,
             memory: None,
@@ -69,7 +94,7 @@ static mut INIT_FRAMES: usize = 0;
 pub fn paged() -> bool {
     matches!(
         CASE,
-        "T08" | "T09" | "T10" | "T11" | "T12" | "P01" | "shell"
+        "T08" | "T09" | "T10" | "T11" | "T12" | "T13" | "P01" | "shell"
     )
 }
 
@@ -108,7 +133,7 @@ unsafe fn load(elf: &[u8], base: usize) -> Context {
 pub fn init() -> ! {
     unsafe {
         for (i, (name, elf)) in APPS.iter().enumerate() {
-            if matches!(CASE, "T10" | "T11" | "T12" | "shell") && i > 0 {
+            if matches!(CASE, "T10" | "T11" | "T12" | "T13" | "shell") && i > 0 {
                 break;
             }
             let base = APP_BASE + i * APP_SIZE;
@@ -131,7 +156,7 @@ pub fn init() -> ! {
             TASKS[i] = Task {
                 ctx,
                 state: State::Ready,
-                name: (*name).to_string(),
+                name: Name::new(name),
                 base,
                 exit: 0,
                 memory,
@@ -218,7 +243,7 @@ pub unsafe fn fork_current() -> isize {
         return mini_abi::ENOSYS;
     };
     let Ok(memory) = mem.clone_eager() else {
-        return mini_abi::EAGAIN;
+        return mini_abi::ENOMEM;
     };
     let mut ctx = TASKS[CURRENT].ctx;
     ctx.x[10] = 0;
@@ -227,7 +252,7 @@ pub unsafe fn fork_current() -> isize {
     TASKS[index] = Task {
         ctx,
         state: State::Ready,
-        name: TASKS[CURRENT].name.clone(),
+        name: TASKS[CURRENT].name,
         base: 0,
         exit: 0,
         memory: Some(memory),
@@ -239,25 +264,34 @@ pub unsafe fn fork_current() -> isize {
     pid as isize
 }
 pub unsafe fn exec_current(command: &str) -> isize {
-    let args: alloc::vec::Vec<&str> = command.split_ascii_whitespace().collect();
-    let Some(name) = args.first() else {
+    let Ok(parsed) = learning_core::command::Command::parse(command) else {
         return mini_abi::EINVAL;
     };
+    let storage = parsed.args();
+    let args = &storage[..parsed.len()];
+    let Some(&name) = args.first() else {
+        return mini_abi::EINVAL;
+    };
+    if name.is_empty() || name.len() > 27 {
+        return mini_abi::EINVAL;
+    }
     let disk_program;
-    let bytes = if matches!(CASE, "T11" | "T12" | "shell") {
-        let Some(program) = crate::fs::read_program(name) else {
-            return mini_abi::ENOENT;
+    let bytes = if matches!(CASE, "T11" | "T12" | "T13" | "shell") {
+        let program = match crate::fs::read_program(name) {
+            Ok(p) => p,
+            Err(e) => return e,
         };
         disk_program = program;
         &disk_program[..]
     } else {
-        let Some((_, bytes)) = APPS.iter().find(|(n, _)| n == name) else {
+        let Some((_, bytes)) = APPS.iter().find(|(n, _)| *n == name) else {
             return mini_abi::ENOENT;
         };
         *bytes
     };
-    let Ok((memory, pc, sp, argv)) = crate::mm::Memory::from_elf(bytes, &args) else {
-        return mini_abi::EINVAL;
+    let (memory, pc, sp, argv) = match crate::mm::Memory::from_elf(bytes, args) {
+        Ok(m) => m,
+        Err(e) => return e,
     };
     let mut ctx = Context::zero();
     ctx.pc = pc;
@@ -267,24 +301,20 @@ pub unsafe fn exec_current(command: &str) -> isize {
     ctx.status = 1 << 5;
     TASKS[CURRENT].memory = Some(memory);
     TASKS[CURRENT].ctx = ctx;
-    TASKS[CURRENT].name = (*name).to_string();
+    TASKS[CURRENT].name = Name::new(name);
     0
 }
 pub unsafe fn wait_current(pid: usize, status: usize) -> isize {
     let parent = TASKS[CURRENT].pid;
-    let matching: alloc::vec::Vec<usize> = (0..MAX_TASKS)
-        .filter(|&i| {
-            TASKS[i].state != State::Free
-                && TASKS[i].parent == parent
-                && (pid == usize::MAX || TASKS[i].pid == pid)
-        })
-        .collect();
-    if matching.is_empty() {
-        return -10;
+    let matches = |i: usize| {
+        TASKS[i].state != State::Free
+            && TASKS[i].parent == parent
+            && (pid == usize::MAX || TASKS[i].pid == pid)
+    };
+    if !(0..MAX_TASKS).any(matches) {
+        return mini_abi::ECHILD;
     }
-    let Some(index) = matching
-        .into_iter()
-        .find(|&i| TASKS[i].state == State::Zombie)
+    let Some(index) = (0..MAX_TASKS).find(|&i| matches(i) && TASKS[i].state == State::Zombie)
     else {
         return mini_abi::EAGAIN;
     };

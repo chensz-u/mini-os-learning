@@ -4,6 +4,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+mod update;
 
 const BLOCKS: u32 = 65536;
 const FILE_LIMIT: usize = 1024 * 1024;
@@ -38,6 +39,17 @@ fn valid_name(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
 
+fn validate_app_bytes(name: &str, bytes: &[u8]) -> Result<(), String> {
+    // Recheck the bytes actually read: metadata may predate a source change.
+    if bytes.len() > FILE_LIMIT {
+        return Err(format!("file size exceeds 1 MiB limit: {name}"));
+    }
+    if !bytes.starts_with(b"\x7fELF") {
+        return Err(format!("app is not ELF: {name}"));
+    }
+    Ok(())
+}
+
 fn load_apps(directory: &Path, fixtures: bool) -> Result<Vec<(String, Vec<u8>)>, String> {
     let mut entries: Vec<_> = fs::read_dir(directory)
         .map_err(|e| format!("app directory: {e}"))?
@@ -67,9 +79,7 @@ fn load_apps(directory: &Path, fixtures: bool) -> Result<Vec<(String, Vec<u8>)>,
             return Err(format!("file size exceeds 1 MiB limit: {name}"));
         }
         let bytes = fs::read(entry.path()).map_err(|e| e.to_string())?;
-        if !bytes.starts_with(b"\x7fELF") {
-            return Err(format!("app is not ELF: {name}"));
-        }
+        validate_app_bytes(&name, &bytes)?;
         files.push((name, bytes));
     }
     files.push(("note.txt".into(), Vec::new()));
@@ -96,12 +106,20 @@ fn run() -> Result<(), String> {
     let app_dir = PathBuf::from(args.next().ok_or("missing app directory")?);
     let mut force = false;
     let mut fixtures = false;
+    let mut update = false;
     for option in args {
         match option.to_str() {
             Some("--force") => force = true,
             Some("--test-fixtures") => fixtures = true,
+            Some("--update") => update = true,
             _ => return Err(format!("unknown option: {}", option.to_string_lossy())),
         }
+    }
+    if update {
+        if force || fixtures {
+            return Err("--update cannot be combined with --force or --test-fixtures".into());
+        }
+        return update::run(&image_path, &app_dir);
     }
     // Refuse all existing paths by default. --force only permits a regular file.
     match fs::symlink_metadata(&image_path) {
@@ -166,3 +184,16 @@ fn main() {
 #[allow(dead_code)]
 #[path = "../../../os/src/fs.rs"]
 mod kernel_fs;
+
+#[cfg(test)]
+mod input_tests {
+    use super::*;
+    #[test]
+    fn validates_actual_read_buffer_including_growth_past_limit() {
+        let mut bytes = vec![0; FILE_LIMIT + 1];
+        bytes[..4].copy_from_slice(b"\x7fELF");
+        assert!(validate_app_bytes("grown", &bytes).is_err());
+        assert!(validate_app_bytes("boundary", &bytes[..FILE_LIMIT]).is_ok());
+        assert!(validate_app_bytes("data", b"ordinary data").is_err());
+    }
+}

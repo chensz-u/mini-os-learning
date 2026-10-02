@@ -1,0 +1,11 @@
+--- a/learning-core/src/command.rs
++++ b/learning-core/src/command.rs
+@@ -55,7 +55,7 @@
+                     active = true;
+                     start = out;
+                 }
+-                quote = 0; // LAB: store the opening quote here
++                quote = byte;
+             } else if byte.is_ascii_whitespace() {
+                 if active {
+                     result.push(start, out)?;

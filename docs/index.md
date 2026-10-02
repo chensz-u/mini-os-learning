@@ -1,6 +1,6 @@
 # 中文教程索引
 
-当前提供 00—21 章与 L01—L15：M1 解释基础和启动，M2 解释用户程序与调度，M3 解释页、进程、文件与用户 shell。命令在仓库根目录的 Linux/WSL2 终端执行；M3 的 `mini-os>` 才接受用户命令，M1/M2 没有交互 shell。基础章用宿主测试解释 Rust 和纯逻辑。第一次复现读[快速开始](quickstart.md)。
+当前提供 00—21 章与 L01—L17：M1 解释基础和启动，M2 解释用户程序与调度，M3 解释页、进程、文件与用户 shell；v0.4 增加使用与稳健性改进练习。命令在仓库根目录的 Linux/WSL2 终端执行；M3 的 `mini-os>` 才接受用户命令，M1/M2 没有交互 shell。基础章用宿主测试解释 Rust 和纯逻辑。第一次复现读[快速开始](quickstart.md)。
 
 M1 快照为 `v0.1.0`，章节标签 `lesson-00` 至 `lesson-07`；M2 快照为 `v0.2.0`，章节标签 `lesson-08` 至 `lesson-13`；M3 为 `v0.3.0`，章节标签 `lesson-14` 至 `lesson-21`。通过 `git tag --list` 核对存在的标签。每组章节共用该里程碑最终源码，阅读不同机制时从同一快照定位文件。切换前先保存自己的修改；实验用独立 worktree，不覆盖练习。M1/M2 源码在冻结标签中，当前 M3 主干中的 mm/task/syscall 已变化；旧章源码链接需在相应快照中阅读。
 
@@ -60,5 +60,7 @@ git worktree add --detach ../mini-os-M1 v0.1.0
 | [L13：结束进程的回收](../labs/L13/README.md) | `lesson-21` | exit 放页、wait 收结果、六次恢复 |
 | [L14：重启读文件](../labs/L14/README.md) | `lesson-21` | 同映像两次启动、内容与摘要 |
 | [L15：完整命令路径](../labs/L15/README.md) | `lesson-21` | shell→fork→文件 exec→exit→wait |
+| [L16：引号参数](../labs/L16/README.md) | `v0.4.0` | starter / solution；固定缓冲区状态机 |
+| [L17：资源用满与重用](../labs/L17/README.md) | `v0.4.0` | starter / solution；进程、fd 和请求限额 |
 
-L09—L15 为有界观察与解释实验，参考答案各在其 solution.md；不会要求读者一次补完整页表或驱动。当前 `make host-test` 运行 42 项核心、4 项文件层与 3 项 runner 回归；`make test` 运行 T01—T12 与 P01。结果仍须以自己实际输出为准。旧 M2 的物理槽位与区间检查不包含 Sv39 隔离，阅读时不要混用当前源码。
+L09—L15 为有界观察与解释实验，参考答案各在其 solution.md；不会要求读者一次补完整页表或驱动。L16/L17 的 starter/solution 补丁分别练习引号解析和资源限额，详见 [v0.4 使用说明](updates-v04.md)。当前 `make host-test` 运行纯逻辑、文件/更新、运行器和构建产物回归；`make test` 运行 T01—T13 与 P01。结果仍须以自己实际输出为准。旧 M2 的物理槽位与区间检查不包含 Sv39 隔离，阅读时不要混用当前源码。

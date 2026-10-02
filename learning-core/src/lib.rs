@@ -1,6 +1,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+pub mod command;
 pub mod elf;
 
 use core::ops::Range;

@@ -1,7 +1,7 @@
 CASE ?= shell
 PYTHON ?= python3
 FORCE ?= 0
-.PHONY: doctor build run test debug fs-image host-test fmt docs
+.PHONY: doctor build run test debug fs-image fs-update host-test fmt docs
 doctor:
 	$(PYTHON) scripts/doctor.py
 build:
@@ -13,6 +13,8 @@ test:
 host-test:
 	cargo test --locked -p learning-core -p fs-pack
 	$(PYTHON) scripts/test_harness.py
+	$(PYTHON) scripts/test_fs_update.py
+	$(PYTHON) scripts/test_build_outputs.py
 debug: build
 	$(PYTHON) scripts/run.py $(CASE) --debug
 fmt:
@@ -22,3 +24,6 @@ docs:
 fs-image:
 	$(PYTHON) scripts/build.py shell
 	$(PYTHON) scripts/fs_image.py --apps build/fs-apps $(if $(filter 1,$(FORCE)),--force,)
+fs-update:
+	$(PYTHON) scripts/build.py shell
+	$(PYTHON) scripts/fs_image.py --apps build/fs-apps --update

@@ -1,0 +1,83 @@
+"""Generated-output preservation checks against real temporary files."""
+import json
+import pathlib
+import tempfile
+import unittest
+
+from build import copy_generated, prune_apps
+
+
+class BuildOutputTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = pathlib.Path(self.temp.name)
+        self.apps = self.root / "apps"
+        self.apps.mkdir()
+        self.manifest = self.root / "apps.manifest.json"
+
+    def test_missing_manifest_preserves_unrecorded_known_program(self):
+        hello = self.apps / "hello"
+        hello.write_bytes(b"user-owned")
+        prune_apps(self.apps, ["peer"], self.manifest)
+        self.assertEqual(hello.read_bytes(), b"user-owned")
+        self.assertEqual(json.loads(self.manifest.read_text()), ["peer"])
+
+    def test_invalid_manifest_never_grants_deletion_rights(self):
+        for value in ["not-json", '{}', '"hello"', '[3]', '["hello",3]',
+                      '["hello","../outside"]', '["hello",""]',
+                      '["hello",".."]', '["hello","."]',
+                      '["hello","a\\\\b"]', '["hello","a\\u0000b"]']:
+            with self.subTest(value=value):
+                hello = self.apps / "hello"
+                hello.write_bytes(b"preserve")
+                self.manifest.write_text(value)
+                prune_apps(self.apps, ["peer"], self.manifest)
+                self.assertEqual(hello.read_bytes(), b"preserve")
+
+    def test_only_valid_recorded_stale_regular_files_are_pruned(self):
+        for name in ["stale", "hello", "current"]:
+            (self.apps / name).write_bytes(name.encode())
+        (self.apps / "directory").mkdir()
+        outside = self.root / "outside"
+        outside.write_bytes(b"outside")
+        (self.apps / "link").symlink_to(outside)
+        self.manifest.write_text(json.dumps(["stale", "current", "directory", "link"]))
+        prune_apps(self.apps, ["current"], self.manifest)
+        self.assertFalse((self.apps / "stale").exists())
+        self.assertEqual((self.apps / "hello").read_bytes(), b"hello")
+        self.assertEqual((self.apps / "current").read_bytes(), b"current")
+        self.assertTrue((self.apps / "directory").is_dir())
+        self.assertTrue((self.apps / "link").is_symlink())
+        self.assertEqual(outside.read_bytes(), b"outside")
+
+    def test_symlink_copy_target_is_rejected_without_modifying_its_target(self):
+        source = self.root / "source"
+        outside = self.root / "outside"
+        source.write_bytes(b"new-program")
+        outside.write_bytes(b"user-owned")
+        target = self.apps / "hello"
+        target.symlink_to(outside)
+        with self.assertRaises(ValueError):
+            copy_generated(source, target)
+        self.assertEqual(outside.read_bytes(), b"user-owned")
+        self.assertTrue(target.is_symlink())
+        linked_dir = self.root / "linked-dir"
+        linked_dir.symlink_to(self.apps, target_is_directory=True)
+        with self.assertRaises(ValueError):
+            copy_generated(source, linked_dir / "new-file")
+        self.assertFalse((self.apps / "new-file").exists())
+
+    def test_symlink_manifest_is_rejected_without_modifying_target(self):
+        outside = self.root / "outside"
+        outside.write_bytes(b'["hello"]')
+        self.manifest.symlink_to(outside)
+        (self.apps / "hello").write_bytes(b"preserve")
+        with self.assertRaises(ValueError):
+            prune_apps(self.apps, ["peer"], self.manifest)
+        self.assertEqual(outside.read_bytes(), b'["hello"]')
+        self.assertEqual((self.apps / "hello").read_bytes(), b"preserve")
+
+
+if __name__ == "__main__":
+    unittest.main()

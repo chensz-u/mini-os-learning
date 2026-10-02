@@ -164,23 +164,39 @@ pub fn root() -> Arc<Inode> {
 }
 
 /// Read bounded ELF bytes; the loader validates the complete ELF structure.
-pub fn read_program(name: &str) -> Option<Vec<u8>> {
+pub fn read_program(name: &str) -> Result<Vec<u8>, isize> {
     if !valid_name(name) {
-        return None;
+        return Err(mini_abi::EINVAL);
     }
-    let root = ROOT.lock().as_ref()?.clone();
-    let inode = root.find(name)?;
+    let root = ROOT.lock().as_ref().ok_or(mini_abi::ENOENT)?.clone();
+    let inode = root.find(name).ok_or(mini_abi::ENOENT)?;
     let size = inode.size();
     if size > FILE_LIMIT {
-        return None;
+        return Err(mini_abi::EINVAL);
     }
     let mut bytes = Vec::new();
-    bytes.try_reserve_exact(size).ok()?;
+    bytes
+        .try_reserve_exact(size)
+        .map_err(|_| mini_abi::ENOMEM)?;
     bytes.resize(size, 0);
     if inode.read_at(0, &mut bytes) != size {
-        return None;
+        return Err(mini_abi::EINVAL);
     }
-    Some(bytes)
+    Ok(bytes)
+}
+
+pub fn directory(start: usize, entries: &mut [mini_abi::FileInfo]) -> Result<usize, isize> {
+    let root = ROOT.lock().as_ref().ok_or(mini_abi::ENOENT)?.clone();
+    let names = root.ls();
+    let mut count = 0;
+    for name in names.iter().skip(start).take(entries.len()) {
+        let entry = &mut entries[count];
+        entry.name = [0; 32];
+        entry.name[..name.len()].copy_from_slice(name.as_bytes());
+        entry.size = root.find(name).ok_or(mini_abi::ENOENT)?.size();
+        count += 1;
+    }
+    Ok(count)
 }
 
 /// Flush easy-fs caches to the polling block driver. Use QEMU cache=writethrough;

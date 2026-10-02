@@ -1,0 +1,13 @@
+--- a/os/src/syscall.rs
++++ b/os/src/syscall.rs
+@@ -3,9 +3,7 @@
+ pub unsafe fn dispatch(id: usize, args: [usize; 3]) -> isize {
+     match id {
+         WRITE => {
+-            if args[2] > 65536 {
+-                return EINVAL;
+-            }
++            // LAB: reject requests larger than 64 KiB here
+             if args[0] >= 3 {
+                 let Some(file) = TASKS[CURRENT]
+                     .files

@@ -18,3 +18,49 @@ pub const EBADF: isize = -9;
 pub const EAGAIN: isize = -11;
 pub const ENOSPC: isize = -28;
 pub const ENOMEM: isize = -12;
+pub const EMFILE: isize = -24;
+pub const ECHILD: isize = -10;
+pub const READDIR: usize = 1001;
+pub const TASKINFO: usize = 1002;
+pub const MEMINFO: usize = 1003;
+pub const TASK_READY: usize = 1;
+pub const TASK_RUNNING: usize = 2;
+pub const TASK_ZOMBIE: usize = 3;
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct FileInfo {
+    pub name: [u8; 32],
+    pub size: usize,
+}
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct TaskInfo {
+    pub pid: usize,
+    pub parent: usize,
+    pub state: usize,
+    pub name: [u8; 32],
+}
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct MemoryInfo {
+    pub total: usize,
+    pub used: usize,
+    pub frames: usize,
+    pub max_tasks: usize,
+}
+pub fn errno_name(error: isize) -> &'static str {
+    match error {
+        -1 => "EPERM",
+        ENOENT => "ENOENT",
+        EBADF => "EBADF",
+        ECHILD => "ECHILD",
+        EAGAIN => "EAGAIN",
+        ENOMEM => "ENOMEM",
+        EFAULT => "EFAULT",
+        EINVAL => "EINVAL",
+        EMFILE => "EMFILE",
+        ENOSPC => "ENOSPC",
+        ENOSYS => "ENOSYS",
+        _ => "UNKNOWN",
+    }
+}

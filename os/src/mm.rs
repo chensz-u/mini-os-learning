@@ -30,6 +30,15 @@ pub fn init() {
 pub fn frame_count() -> usize {
     FRAMES.load(Ordering::Relaxed)
 }
+pub fn memory_info() -> mini_abi::MemoryInfo {
+    let heap = HEAP.lock();
+    mini_abi::MemoryInfo {
+        total: heap.stats_total_bytes(),
+        used: heap.stats_alloc_actual(),
+        frames: frame_count(),
+        max_tasks: crate::task::MAX_TASKS,
+    }
+}
 struct Frame {
     address: usize,
 }
@@ -141,10 +150,13 @@ impl Memory {
         });
         Ok(())
     }
-    pub fn from_elf(bytes: &[u8], args: &[&str]) -> Result<(Self, usize, usize, usize), ()> {
-        let elf =
-            learning_core::elf::ElfImage::parse(bytes, 0x10000, STACK_BOTTOM).map_err(|_| ())?;
-        let mut mem = Self::new()?;
+    pub fn from_elf(bytes: &[u8], args: &[&str]) -> Result<(Self, usize, usize, usize), isize> {
+        if args.len() > 16 || args.iter().any(|a| a.len() > 255) {
+            return Err(mini_abi::EINVAL);
+        }
+        let elf = learning_core::elf::ElfImage::parse(bytes, 0x10000, STACK_BOTTOM)
+            .map_err(|_| mini_abi::EINVAL)?;
+        let mut mem = Self::new().map_err(|_| mini_abi::ENOMEM)?;
         for segment in elf.segments() {
             let flags = if segment.flags & 1 != 0 {
                 R | X
@@ -157,7 +169,7 @@ impl Memory {
                 ..(segment.virtual_addr + segment.memory_size + PAGE - 1) & !(PAGE - 1))
                 .step_by(PAGE)
             {
-                mem.add_page(va, flags)?;
+                mem.add_page(va, flags).map_err(|_| mini_abi::ENOMEM)?;
             }
             mem.copy_to_mapped(
                 segment.virtual_addr,
@@ -165,29 +177,24 @@ impl Memory {
             );
         }
         for va in (STACK_BOTTOM..USER_END).step_by(PAGE) {
-            mem.add_page(va, R | W)?;
-        }
-        if args.len() > 16 {
-            return Err(());
+            mem.add_page(va, R | W).map_err(|_| mini_abi::ENOMEM)?;
         }
         let mut sp = USER_END;
-        let mut pointers = Vec::new();
-        pointers.try_reserve_exact(args.len()).map_err(|_| ())?;
-        for arg in args {
-            if arg.len() > 255 {
-                return Err(());
-            }
-            sp = sp.checked_sub(arg.len() + 1).ok_or(())?;
+        let mut pointers = [0usize; 16];
+        for (i, arg) in args.iter().enumerate() {
+            sp = sp.checked_sub(arg.len() + 1).ok_or(mini_abi::EINVAL)?;
             mem.copy_to_mapped(sp, arg.as_bytes());
-            pointers.push(sp);
+            pointers[i] = sp;
         }
         sp &= !7;
-        sp = sp.checked_sub((pointers.len() + 1) * 8).ok_or(())?;
+        sp = sp
+            .checked_sub((args.len() + 1) * 8)
+            .ok_or(mini_abi::EINVAL)?;
         let argv = sp;
-        for (i, pointer) in pointers.iter().enumerate() {
+        for (i, pointer) in pointers[..args.len()].iter().enumerate() {
             mem.copy_to_mapped(argv + i * 8, &pointer.to_le_bytes());
         }
-        mem.copy_to_mapped(argv + pointers.len() * 8, &0usize.to_le_bytes());
+        mem.copy_to_mapped(argv + args.len() * 8, &0usize.to_le_bytes());
         sp &= !15;
         unsafe {
             asm!("fence.i");
@@ -220,24 +227,49 @@ impl Memory {
         true
     }
     fn copy_to_mapped(&self, start: usize, bytes: &[u8]) {
-        for (offset, byte) in bytes.iter().enumerate() {
+        let mut offset = 0;
+        while offset < bytes.len() {
             let at = start + offset;
             let page = self.page(at).unwrap();
+            let count = core::cmp::min(PAGE - at % PAGE, bytes.len() - offset);
             unsafe {
-                ((page.frame.address + at % PAGE) as *mut u8).write(*byte);
+                core::ptr::copy_nonoverlapping(
+                    bytes.as_ptr().add(offset),
+                    (page.frame.address + at % PAGE) as *mut u8,
+                    count,
+                );
             }
+            offset += count;
         }
     }
-    pub fn copy_in(&self, start: usize, len: usize) -> Result<Vec<u8>, ()> {
+    pub fn copy_in_into(&self, start: usize, bytes: &mut [u8]) -> Result<(), isize> {
+        if !self.valid(start, bytes.len(), false) {
+            return Err(mini_abi::EFAULT);
+        }
+        let mut offset = 0;
+        while offset < bytes.len() {
+            let at = start + offset;
+            let page = self.page(at).unwrap();
+            let count = core::cmp::min(PAGE - at % PAGE, bytes.len() - offset);
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    (page.frame.address + at % PAGE) as *const u8,
+                    bytes.as_mut_ptr().add(offset),
+                    count,
+                );
+            }
+            offset += count;
+        }
+        Ok(())
+    }
+    pub fn copy_in(&self, start: usize, len: usize) -> Result<Vec<u8>, isize> {
         if !self.valid(start, len, false) {
-            return Err(());
+            return Err(mini_abi::EFAULT);
         }
         let mut bytes = Vec::new();
-        bytes.try_reserve_exact(len).map_err(|_| ())?;
-        for at in start..start + len {
-            let page = self.page(at).unwrap();
-            bytes.push(unsafe { ((page.frame.address + at % PAGE) as *const u8).read() });
-        }
+        bytes.try_reserve_exact(len).map_err(|_| mini_abi::ENOMEM)?;
+        bytes.resize(len, 0);
+        self.copy_in_into(start, &mut bytes)?;
         Ok(bytes)
     }
     pub fn copy_out(&self, start: usize, bytes: &[u8]) -> Result<(), ()> {
@@ -299,6 +331,15 @@ pub fn self_test() {
         frames.push(frame);
     }
     crate::println!("[mm] exhausted frames={}", frames.len());
+    assert!(matches!(
+        Memory::from_elf(b"invalid", &[]),
+        Err(mini_abi::EINVAL)
+    ));
+    assert!(matches!(
+        Memory::from_elf(crate::task::APPS[0].1, &["isolate_a"]),
+        Err(mini_abi::ENOMEM)
+    ));
+    crate::println!("[mm] loader invalid=-22 exhausted=-12");
     drop(frames);
     assert_eq!(frame_count(), baseline);
     crate::println!("[mm] recovered frames={}", frame_count());

@@ -52,7 +52,7 @@ pub extern "C" fn rust_main() -> ! {
     }
     if CASE != "T01" {
         mm::init();
-        if matches!(CASE, "T11" | "T12" | "shell") {
+        if matches!(CASE, "T11" | "T12" | "T13" | "shell") {
             assert!(fs::init(), "missing or incompatible teaching disk");
             println!("[fs] mounted image files={}", fs::root().ls().len());
         }
