@@ -1,0 +1,12 @@
+diff --git a/learning-core/src/lib.rs b/learning-core/src/lib.rs
+--- a/learning-core/src/lib.rs
++++ b/learning-core/src/lib.rs
+@@ -91,7 +91,7 @@
+         value = if negative {
+             value.checked_sub(digit)
+         } else {
+-            value.checked_add(digit)
++            Some(value + digit)
+         }
+         .ok_or(ParseIntError::Overflow)?;
+     }

@@ -1,0 +1,12 @@
+diff --git a/os/src/main.rs b/os/src/main.rs
+--- a/os/src/main.rs
++++ b/os/src/main.rs
+@@ -40,7 +40,7 @@
+         assert_eq!(core::ptr::addr_of!(DATA_PROBE).read_volatile(), 0x1234);
+     }
+     println!("[boot] static init ok");
+-    println!("[lab] value={}", 0);
++    println!("[lab] value={}", 42);
+     if CASE == "T02" {
+         panic!("intentional T02");
+     }

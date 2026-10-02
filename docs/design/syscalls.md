@@ -1,0 +1,43 @@
+# M2 系统调用与 trap 约定
+
+这份表描述 M2 `lesson-13` / `v0.2.0` 的实际实现，来源为 [mini_abi](../../abi/src/lib.rs)、[用户 wrapper](../../user/src/lib.rs)、[trap handler](../../os/src/trap.rs) 和 [dispatch](../../os/src/syscall.rs)。后续版本扩展接口时应查对应版本源码。
+
+## 请求与返回
+
+用户在 U 态执行 `ecall`：a7 是调用号，a0 至 a2 是三个 `usize` 参数，返回值为 a0 的 `isize` 位模式。指针在 M2 中是用户 ELF 物理槽位内的整数地址。trap 保存寄存器，处理 U 态 ecall 后将 `sepc` 加 4；只有 YIELD、EXIT 主动轮转，其他调用继续当前任务。
+
+| 名称 / 调用号 | a0、a1、a2 | 返回与行为 |
+| --- | --- | --- |
+| WRITE / 64 | fd、ptr、len | fd 只接受 1、2；成功输出全部字节并返回 len；非法 fd 返回 EBADF=-9；区间非法或整数溢出返回 EFAULT=-14 |
+| EXIT / 93 | code、0、0 | code 记录为 i32，当前任务变为 Zombie 并调度；成功的用户任务不再续行 |
+| YIELD / 124 | 0、0、0 | 返回 0，当前任务变为 Ready，环形选择下一 Ready 项 |
+| GETPID / 172 | 0、0、0 | 返回当前槽位下标加 1；M2 内没有动态进程身份分配 |
+| 未实现编号 | 按调用方传入 | ENOSYS=-38；当前任务继续 |
+
+`abi` 中已经声明的 READ、FORK、EXEC、WAITPID、OPEN、CLOSE、SHUTDOWN 在 M2 的 dispatch 中没有实现，调用它们也返回 ENOSYS。常量存在不代表接口已交付。fd 1、2 都直接输出到 SBI，没有文件对象、输入或重定向。
+
+## 指针检查与版本边界
+
+`checked_user_range(ptr, len, base, base+0x40000)` 检查半开区间，先用 checked_add 拒绝加法绕回，再核对上下界。零长度在边界上合法；函数本身不读取内存。dispatch 通过检查后才逐字节读取，再通过 SBI 输出。T04 通过未知号、空地址和溢出区间验证拒绝分支。
+
+应用表最多 8 项，每项物理槽位 `0x81000000 + i×0x40000`。ELF 被信任并来自仓库构建，M2 仅实现加载所需字段与段范围断言，不应把它用于任意外部不可信 ELF。M2 没有启用 Sv39 或跨页虚拟地址翻译，当前槽位检查也不是用户指令的硬件内存隔离。
+
+## 上下文与内核栈
+
+`Context` 按 C 布局包含 `x[32]`、status、pc，共 272 字节。汇编保存 31 个可变整数寄存器；x0 恒为零。status 偏移 256、pc 偏移 264；浮点寄存器不属于当前支持范围。
+
+所有任务共用启动栈，成立条件是单核、进入 S 态后内核中断关闭、系统调用同步完成、没有挂起的内核调用帧。trap 把上下文复制到静态任务表，调度器返回下一个上下文地址，当前 Rust 调用栈退出后才恢复并返回用户。加入阻塞调用或内核抢占时必须复核这一设计。
+
+用户异常码 0、1、2、3、4、5、6、7、12、13、15 被处理为当前任务 Zombie、exit=-11；内核 trap 则 panic。定时中断为 `(1<<63)|5`，只在 T07 初始化开启，每次按模拟机时基重新设定 10 ms 期限；中断续行不增加 PC。
+
+## 复核命令
+
+```sh
+make test CASE=T03
+make test CASE=T04
+make test CASE=T05
+make test CASE=T06
+make test CASE=T07
+```
+
+T03—T06 要求 QEMU 正常退出。T07 要求 spin 持续运行、peer 完成、三次时钟事件并在 3 秒观察窗口后由 runner 终止；`RESULT T07 observed` 不表示任务已全部结束。完整规则在 [cases.json](../../tests/cases.json)。

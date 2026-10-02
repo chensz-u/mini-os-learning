@@ -1,0 +1,9 @@
+diff --git a/learning-core/src/lib.rs b/learning-core/src/lib.rs
+--- a/learning-core/src/lib.rs
++++ b/learning-core/src/lib.rs
+@@ -1,4 +1,4 @@
+-// L03 experiment: allow implicit std to demonstrate target mismatch.
++#![no_std]
+ #![forbid(unsafe_code)]
+ 
+ use core::ops::Range;
