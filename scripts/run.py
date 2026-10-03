@@ -14,6 +14,8 @@ def command(image=None):
 
 if __name__ == "__main__":
     case=sys.argv[1] if len(sys.argv)>1 else "shell"
+    if case in ["T15", "T16"]:
+        raise SystemExit(f"{case} requires a disposable test disk: use make test CASE={case}")
     if case in ["shell","T11","T12","T13"] and not (ROOT/"build/fs.img").exists():
         subprocess.run([sys.executable,str(ROOT/"scripts/fs_image.py"),"--apps","build/fs-apps"],check=True)
     args = command(ROOT/"build/fs.img" if case in ["shell","T11","T12","T13"] else None)

@@ -1,5 +1,6 @@
 """Regression tests for real subprocess readiness, evidence, and timeout handling."""
 import pathlib
+import runpy
 import sys
 import tempfile
 import unittest
@@ -7,6 +8,15 @@ from unittest.mock import patch
 import test as runner
 
 class HarnessTests(unittest.TestCase):
+    def test_file_probes_reject_manual_run_before_launch(self):
+        for case in ["T15", "T16"]:
+            with self.subTest(case=case), patch.object(sys, "argv", ["run.py", case]), \
+                    patch("subprocess.run") as launch:
+                with self.assertRaises(SystemExit) as stopped:
+                    runpy.run_path(str(runner.ROOT / "scripts/run.py"), run_name="__main__")
+                self.assertIn(f"make test CASE={case}", str(stopped.exception))
+                launch.assert_not_called()
+
     def invoke(self, source, rules, stdin):
         with tempfile.TemporaryDirectory() as folder:
             root = pathlib.Path(folder)

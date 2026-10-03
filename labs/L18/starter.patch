@@ -1,0 +1,62 @@
+--- a/os/src/task.rs
++++ b/os/src/task.rs
+@@ -411,55 +411,12 @@
+     }
+     result as isize
+ }
+-pub unsafe fn wait_blocking(pid: usize, status: usize) -> isize {
+-    // First detect ECHILD; validate even when the child has not exited.
+-    let parent = TASKS[CURRENT].pid;
+-    if !(0..MAX_TASKS).any(|i| {
+-        TASKS[i].state != State::Free
+-            && TASKS[i].parent == parent
+-            && (pid == usize::MAX || TASKS[i].pid == pid)
+-    }) {
+-        return mini_abi::ECHILD;
+-    }
+-    let Some(mem) = &TASKS[CURRENT].memory else {
+-        return mini_abi::ENOSYS;
+-    };
+-    if !mem.valid(status, 4, true) {
+-        return mini_abi::EFAULT;
+-    }
+-    let result = wait_current(pid, status);
+-    if result != mini_abi::EAGAIN {
+-        return result;
+-    }
+-    TASKS[CURRENT].waiting = Some(WaitCondition { pid, status });
+-    TASKS[CURRENT].state = State::Waiting;
+-    if CASE == "T17" {
+-        println!("[wait] parked parent={} child={}", parent, pid);
+-    }
+-    0 // Internal placeholder; trap must not overwrite the deferred return value.
++pub unsafe fn wait_blocking(_pid: usize, _status: usize) -> isize {
++    // L18: implement validation and registration without suspending a kernel stack.
++    mini_abi::ENOSYS
+ }
+ unsafe fn complete_waits() {
+-    for caller in 0..MAX_TASKS {
+-        if TASKS[caller].state != State::Waiting {
+-            continue;
+-        }
+-        let Some(condition) = TASKS[caller].waiting else {
+-            continue;
+-        };
+-        let result = reap(caller, condition.pid, condition.status);
+-        if result == mini_abi::EAGAIN {
+-            continue;
+-        }
+-        TASKS[caller].waiting = None;
+-        TASKS[caller].ctx.x[10] = result as usize;
+-        TASKS[caller].state = State::Ready;
+-        if CASE == "T17" {
+-            println!(
+-                "[wait] resumed parent={} result={}",
+-                TASKS[caller].pid, result
+-            );
+-        }
+-    }
++    // L18: complete a pending wait, preserving the Zombie on writeback error.
+ }
+ #[cfg(test_hooks)]
+ pub unsafe fn wait_test_timer() {

@@ -30,6 +30,8 @@
 
 用户异常码 0、1、2、3、4、5、6、7、12、13、15 被处理为当前任务 Zombie、exit=-11；内核 trap 则 panic。定时中断为 `(1<<63)|5`，只在 T07 初始化开启，每次按模拟机时基重新设定 10 ms 期限；中断续行不增加 PC。
 
+上面的同步调用与栈条件描述 M2 历史快照。当前源码新增的 wait 在 syscall 边界登记延迟返回，仍不保存或恢复任务各自的内核调用栈；设计与旧章的区别见[阻塞等待](wait-blocking.md)。
+
 ## 复核命令
 
 ```sh
@@ -49,3 +51,11 @@ T03—T06 要求 QEMU 正常退出。T07 要求 spin 持续运行、peer 完成�
 TASKINFO 的起始值是物理槽，不是压紧后的任务行索引；Free 槽被跳过，因此不能简单用 `start += 返回数量` 分页。当前 `ps` 一次查询全部八个槽。接口没有返回下一槽游标，调用者应使用全量查询；未来另设计游标接口时需保持当前 ABI。
 
 RISC-V64 的 FileInfo 是 32 字节名字及 usize 大小，共 40 字节；TaskInfo 是 PID、parent、state 及 32 字节名字，共 56 字节；MemoryInfo 是 total、used、frames、max_tasks，共 32 字节。实现逐字段写入初始化的字节数组，不复制结构体填充字节。定义以 [abi](../../abi/src/lib.rs) 和 [dispatch](../../os/src/syscall.rs) 为准，体验见 [v0.4 使用说明](../updates-v04.md)。
+
+## 当前源码新增阻塞等待
+
+`WAITPID_BLOCK=1004` 使用 a0=子 PID（`usize::MAX` 表示任意自己的子进程）、a1=i32 状态写回地址、a2=0。无匹配子进程返回 ECHILD；有子但调用者没有分页 Memory 返回 ENOSYS；状态范围不可写返回 EFAULT。匹配 Zombie 立即写回并回收；子仍活跃时登记 `Task.waiting`、转为 Waiting，用户暂不返回。
+
+trap 已把 PC 前移四字节，Waiting 分支不把内核内部占位返回值 0 写入 a0。`next` 每次选择 Ready 前执行完成扫描；成功时先写退出码、再清子表项，最后把 PID 写入父保存的 a0，清等待条件并转 Ready。写回 EFAULT 时父收到错误，但 Zombie 仍在，供后续有效 wait 收取。详细时序见[阻塞等待设计](wait-blocking.md)。
+
+`WAITPID=260` 的非阻塞 ABI 保持原样，子仍活跃返回 EAGAIN。新用户 wrapper 仅在 1004 返回 ENOSYS 时退回旧号加 yield 循环；旧应用和新内核仍按原来的 260 交互。TASKINFO 新增 `TASK_WAITING=4`，原来的 Ready=1、Running=2、Zombie=3 不变，三个检查结构仍分别为 40、56、32 字节。内部 `Task` 新增字段不属于用户结构体 ABI。

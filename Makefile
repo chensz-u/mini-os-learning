@@ -1,7 +1,7 @@
 CASE ?= shell
 PYTHON ?= python3
 FORCE ?= 0
-.PHONY: doctor build run test upgrade-test debug fs-image fs-update host-test fmt docs
+.PHONY: doctor build run test upgrade-test io-error-test debug fs-image fs-update host-test fmt docs
 doctor:
 	$(PYTHON) scripts/doctor.py
 build:
@@ -12,6 +12,8 @@ test:
 	$(PYTHON) scripts/test.py $(if $(filter shell,$(CASE)),all,$(CASE))
 upgrade-test:
 	$(PYTHON) scripts/test_upgrade.py
+io-error-test:
+	$(PYTHON) scripts/probe_io_error.py
 host-test:
 	cargo test --locked -p learning-core -p fs-pack
 	$(PYTHON) scripts/test_harness.py

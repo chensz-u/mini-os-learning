@@ -62,5 +62,6 @@ git worktree add --detach ../mini-os-M1 v0.1.0
 | [L15：完整命令路径](../labs/L15/README.md) | `lesson-21` | shell→fork→文件 exec→exit→wait |
 | [L16：引号参数](../labs/L16/README.md) | `v0.4.0` | starter / solution；固定缓冲区状态机 |
 | [L17：资源用满与重用](../labs/L17/README.md) | `v0.4.0` | starter / solution；进程、fd 和请求限额 |
+| [L18：独立实现阻塞 waitpid](../labs/L18/README.md) | 本地 `ba2795a` 固定完整提交 | starter / solution；登记、完成、失败写回保留与 idle 解释 |
 
-L09—L15 为有界观察与解释实验，参考答案各在其 solution.md；不会要求读者一次补完整页表或驱动。L16/L17 的 starter/solution 补丁分别练习引号解析和资源限额，详见 [v0.4 使用说明](updates-v04.md)。当前 `make host-test` 运行纯逻辑、文件/更新、运行器和构建产物回归；`make test` 运行 T01—T13 与 P01。结果仍须以自己实际输出为准。旧 M2 的物理槽位与区间检查不包含 Sv39 隔离，阅读时不要混用当前源码。
+L09—L15 为有界观察与解释实验，参考答案各在其 solution.md；不会要求读者一次补完整页表或驱动。L16/L17 的 starter/solution 补丁分别练习引号解析和资源限额，详见 [v0.4 使用说明](updates-v04.md)。当前 `make host-test` 运行纯逻辑、文件/更新、运行器和构建产物回归；`make test` 运行 T01—T17 与 P01，共18场景。结果仍须以自己实际输出为准。旧 M2 的物理槽位与区间检查不包含 Sv39 隔离，阅读时不要混用当前源码。

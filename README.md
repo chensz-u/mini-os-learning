@@ -1,6 +1,8 @@
 # mini-os-learning
 
-使用 Rust 在 QEMU RISC-V64 `virt` 中逐步制作的小型教学操作系统。面向学过一点 C 和计算机组成、正在学习 Rust 的学生，提供 22 章中文教程、17 项实验、可运行历史快照和真实 QEMU 检查。
+使用 Rust 在 QEMU RISC-V64 `virt` 中逐步制作的小型教学操作系统。面向学过一点 C 和计算机组成、正在学习 Rust 的学生，提供 22 章中文教程、18 项实验、可运行历史快照和真实 QEMU 检查。
+
+本地未发布改进增加兼容旧 ABI 的[阻塞 waitpid](docs/design/wait-blocking.md)、T14 千轮生命周期、T15 固定种子文件模型、T16 分配失败注入及 T17 等待/唤醒/idle 验证。[L18](labs/L18/README.md)提供独立状态机实现实验；[本轮记录](docs/iterations/2026-10-03-blocking-wait.md)区分实际结果和限制。最新已发布版本仍为 v0.4.1，本轮没有远程写入。串口输入仍轮询，设备错误仍可能 panic。
 
 当前为 **v0.4.1：在 M3 上完善稳健性和使用体验**。新增引号参数、八条命令历史、ls/ps/free、资源用满后的回收验证和保留数据的程序更新工具，见 [v0.4 使用说明](docs/updates-v04.md)。在 M1 启动、M2 用户系统调用及轮转/定时抢占上，加入 Sv39 独立用户页与段权限、完整用户缓冲区检查、eager fork/exec/wait、VirtIO + easy-fs 文件读写和正常关闭持久保存。shell 在用户态运行，外部命令从映像中的 ELF 执行。M3 仍是单核、整数现场、最多 8 个进程的教学系统；没有 COW、多核、浮点上下文、网络、GUI、完整 POSIX 或突然断电恢复。
 
@@ -43,7 +45,7 @@ M1 为 `v0.1.0` / `lesson-00`—`lesson-07`；M2 为 `v0.2.0` / `lesson-08`—`l
 | `easy-fs/`、`tools/fs-pack/` | 固定上游文件系统与专用映像打包器 |
 | `bootloader/` | 已匹配 OpenSBI 固件与授权 |
 | `scripts/`、`tests/` | 宿主构建/运行/检查、断言与真实日志 |
-| `docs/`、`labs/` | 教程、机制设计、演示、L01—L17 实验 |
+| `docs/`、`labs/` | 教程、机制设计、演示、L01—L18 实验 |
 
 机制设计见[内存](docs/design/memory.md)、[进程](docs/design/processes.md)、[文件](docs/design/files.md)、[syscall](docs/design/syscalls.md)，报错先保留第一条关键错误，查[故障排查](docs/troubleshooting.md)。
 
@@ -55,8 +57,8 @@ M1 为 `v0.1.0` / `lesson-00`—`lesson-07`；M2 为 `v0.2.0` / `lesson-08`—`l
 | `make build CASE=T01` | 构建选定场景的 kernel ELF/bin |
 | `make run` | 默认用户 shell，保留已有手动映像 |
 | `make host-test` | 纯逻辑、文件/更新、运行器与构建产物回归 |
-| `make fmt`、`make docs` | 本项目格式、22 章/17 实验、本地链接及标签 |
-| `make test` | T01—T13 与 P01 共 14 个实际 QEMU 场景 |
+| `make fmt`、`make docs` | 本项目格式、22 章/18 实验、本地链接及标签 |
+| `make test` | T01—T17 与 P01 共 18 个实际 QEMU 场景 |
 | `make upgrade-test` | 用独立 v0.3 磁盘实测升级程序、保留用户文件和重启读取 |
 | `make test CASE=T08` | 受控页耗尽恢复、同 VA 隔离 |
 | `make test CASE=T09` | 合法/非法跨页、保护异常和后续任务 |
@@ -64,6 +66,11 @@ M1 为 `v0.1.0` / `lesson-00`—`lesson-07`；M2 为 `v0.2.0` / `lesson-08`—`l
 | `make test CASE=T11`、`make test CASE=T12` | 同映像重启持久性、自动 shell 工作负载 |
 | `make fs-update` | 停止本映像的 QEMU 后更新程序，保留用户文件 |
 | `make test CASE=T13` | 进程槽/fd 用满、回收重用及输出限额 |
+| `make test CASE=T14` | 同次启动千轮生命周期，分别检查 Frame 与实际堆基线 |
+| `make test CASE=T15`、`CASE=T16` | 固定种子文件模型、测试专用分配失败恢复 |
+| `make test CASE=T17` | 阻塞等待、唤醒、等待孤儿及 idle 测试事件 |
+| `python3 scripts/check_lab18.py` | 固定本地基线的 L18 GREEN/RED/GREEN 与源码恢复 |
+| `make io-error-test` | 临时只读磁盘实际写错，预期观察 kernel panic；不代表错误恢复 |
 | `make fs-image` | 单独创建 fs.img；已有映像拒绝 |
 | `make fs-image FORCE=1` | 显式清空并重建专用映像，先保存需要的数据 |
 | `make debug CASE=T08` | 暂停 QEMU，等待 GDB 的 1234 端口 |

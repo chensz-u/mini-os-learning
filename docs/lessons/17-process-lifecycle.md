@@ -32,6 +32,8 @@ exit 记录退出码，标为 Zombie，立即丢弃用户地址空间。Zombie �
 
 ## 动手和边界
 
+当前源码演进：上面的 EAGAIN/yield、fork 错误与 ASCII 参数描述属于 `v0.3.0` 教学基线，历史标签不变。当前 fork 区分表满 EAGAIN 与页分配 ENOMEM，命令支持引号和转义；新用户 waitpid 优先调用 `WAITPID_BLOCK=1004`，进入 Waiting 后由内核完成扫描写回结果，仅遇 ENOSYS 才退回原来的 260/yield。Waiting 父仍活着；写回失败保留 Zombie；等待中的孤儿仍能收取自己的子结果。当前机制见[进程设计](../design/processes.md)和[阻塞等待设计](../design/wait-blocking.md)，不要把新行为记作旧标签已具备。
+
 完成 [L12](../../labs/L12/README.md)，说明父子各从哪里继续、哪句保证内存分离；完成 [L13](../../labs/L13/README.md)，记录 exit 释放与 wait 回收记录的不同位置。P01 补充检查父先退出：子 parent=0、标为 orphan，不收养成自身的子；无子 wait 返回 -10，孤儿 exit 自动回收。当前 eager fork 复制全部已映射用户页，未实现 COW。参数使用 ASCII 空白分隔，总命令 255 字节、至多 16 个参数；引号、管道、重定向属于后续接口设计。
 
 讲给老师：“fork 复制现场和用户页，父得到子 PID，子得到零。子 exec 后进入新 ELF，exit 保留 23 这个结果并释放用户页。父 wait 读结果后清掉表项，六轮都回到父进程资源基线。”
