@@ -7,6 +7,8 @@ pub const GETPID: usize = 172;
 pub const FORK: usize = 220;
 pub const EXEC: usize = 221;
 pub const WAITPID: usize = 260;
+/// New blocking wait. 260 retains its v0.3/v0.4 nonblocking ABI.
+pub const WAITPID_BLOCK: usize = 1004;
 pub const OPEN: usize = 56;
 pub const CLOSE: usize = 57;
 pub const SHUTDOWN: usize = 1000;
@@ -26,6 +28,7 @@ pub const MEMINFO: usize = 1003;
 pub const TASK_READY: usize = 1;
 pub const TASK_RUNNING: usize = 2;
 pub const TASK_ZOMBIE: usize = 3;
+pub const TASK_WAITING: usize = 4;
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct FileInfo {

@@ -8,6 +8,8 @@ mod mm;
 mod sbi;
 mod syscall;
 mod task;
+#[cfg(test_hooks)]
+mod test_hooks;
 mod trap;
 include!(concat!(env!("OUT_DIR"), "/config.rs"));
 global_asm!(include_str!("entry.S"));
@@ -52,7 +54,7 @@ pub extern "C" fn rust_main() -> ! {
     }
     if CASE != "T01" {
         mm::init();
-        if matches!(CASE, "T11" | "T12" | "T13" | "shell") {
+        if matches!(CASE, "T11" | "T12" | "T13" | "T15" | "T16" | "shell") {
             assert!(fs::init(), "missing or incompatible teaching disk");
             println!("[fs] mounted image files={}", fs::root().ls().len());
         }

@@ -16,6 +16,7 @@ pub extern "C" fn main(_: usize, _: usize) -> i32 {
             TASK_READY => "ready",
             TASK_RUNNING => "running",
             TASK_ZOMBIE => "zombie",
+            TASK_WAITING => "waiting",
             _ => "?",
         };
         println!(

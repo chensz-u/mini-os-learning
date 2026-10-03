@@ -44,6 +44,10 @@ struct Frame {
 }
 impl Frame {
     fn new() -> Result<Self, ()> {
+        #[cfg(test_hooks)]
+        if crate::test_hooks::frame() {
+            return Err(());
+        }
         let heap = HEAP.lock();
         if heap
             .stats_total_bytes()
@@ -267,6 +271,10 @@ impl Memory {
             return Err(mini_abi::EFAULT);
         }
         let mut bytes = Vec::new();
+        #[cfg(test_hooks)]
+        if len != 0 && crate::test_hooks::buffer() {
+            return Err(mini_abi::ENOMEM);
+        }
         bytes.try_reserve_exact(len).map_err(|_| mini_abi::ENOMEM)?;
         bytes.resize(len, 0);
         self.copy_in_into(start, &mut bytes)?;

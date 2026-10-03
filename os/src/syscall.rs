@@ -103,6 +103,10 @@ pub unsafe fn dispatch(id: usize, args: [usize; 3]) -> isize {
                 return EBADF;
             };
             let mut bytes = alloc::vec::Vec::new();
+            #[cfg(test_hooks)]
+            if args[2] != 0 && crate::test_hooks::buffer() {
+                return ENOMEM;
+            }
             if bytes.try_reserve_exact(args[2]).is_err() {
                 return ENOMEM;
             }
@@ -158,6 +162,9 @@ pub unsafe fn dispatch(id: usize, args: [usize; 3]) -> isize {
         }
         FORK => crate::task::fork_current(),
         WAITPID => crate::task::wait_current(args[0], args[1]),
+        WAITPID_BLOCK => crate::task::wait_blocking(args[0], args[1]),
+        #[cfg(test_hooks)]
+        1100 => crate::test_hooks::control(args[0], args[1]),
         EXEC => {
             let Some(mem) = &TASKS[CURRENT].memory else {
                 return ENOSYS;
@@ -224,6 +231,7 @@ pub unsafe fn dispatch(id: usize, args: [usize; 3]) -> isize {
                     crate::task::State::Ready => TASK_READY,
                     crate::task::State::Running => TASK_RUNNING,
                     crate::task::State::Zombie => TASK_ZOMBIE,
+                    crate::task::State::Waiting => TASK_WAITING,
                     _ => 0,
                 };
                 let at = count * SIZE;

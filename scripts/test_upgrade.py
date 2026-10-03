@@ -70,6 +70,14 @@ def main():
                  '5 writefile quoted.txt "中文 空格"\n6 cat quoted.txt\n'
                  '7 cat note.txt\n8 fscheck\n'])
         updated = digest(image)
+        # The new wait wrapper must fall back to 260 on the historical kernel.
+        # Its embedded old shell execs the NEW disk lifecycle/exec_child ELF.
+        session(old, image, "upgrade-new-app-old-kernel",
+                "lifecycle\ncat upgrade.txt\nshutdown\n",
+                ["USER parent status=23 rounds=6", "[cat] retained-v03-data",
+                 "RESULT shell session-complete"])
+        if digest(image) != updated:
+            raise AssertionError("new-app/old-kernel compatibility changed user data")
         session(ROOT, image, "upgrade-restart",
                 "cat upgrade.txt\ncat quoted.txt\ncat note.txt\nshutdown\n",
                 ["[cat] retained-v03-data", "[cat] 中文 空格", "[cat] keep-my-note"])

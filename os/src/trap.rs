@@ -14,7 +14,9 @@ pub extern "C" fn trap_handler(ctx: &task::Context) -> *const task::Context {
                 task::TASKS[task::CURRENT].ctx.pc += 4;
                 let x = ctx.x;
                 let result = crate::syscall::dispatch(x[17], [x[10], x[11], x[12]]);
-                if !(x[17] == mini_abi::EXEC && result == 0) {
+                if task::TASKS[task::CURRENT].state != task::State::Waiting
+                    && !(x[17] == mini_abi::EXEC && result == 0)
+                {
                     task::TASKS[task::CURRENT].ctx.x[10] = result as usize;
                 }
                 task::next(x[17] == mini_abi::YIELD || x[17] == mini_abi::EXIT)

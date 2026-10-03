@@ -70,9 +70,15 @@ def boot(case, rules, image=None, stdin=None, suffix=""):
     return text
 
 def run(case,rules):
+    if case == "T14":
+        rounds = int(os.environ.get("MINI_OS_ROUNDS", "1000"))
+        if not 1 <= rounds <= 10000:
+            raise ValueError("MINI_OS_ROUNDS must be 1..10000")
+        rules = dict(rules, required=[x.replace("rounds=1000", f"rounds={rounds}") for x in rules["required"]],
+                     counts={"USER exec child exit=23": rounds})
     build(case)
     image=None
-    if case in ["T11","T12","T13"]:
+    if case in ["T11","T12","T13","T15","T16"]:
         image=ROOT/"build"/f"test-{case}.img"
         fixtures = ["--test-fixtures"] if case in ["T11", "T12"] else []
         subprocess.run([sys.executable,str(ROOT/"scripts/fs_image.py"),"--image",str(image),"--apps","build/fs-apps","--force"] + fixtures,check=True)

@@ -27,7 +27,13 @@ pub enum State {
     Free,
     Ready,
     Running,
+    Waiting,
     Zombie,
+}
+#[derive(Clone, Copy)]
+pub struct WaitCondition {
+    pid: usize,
+    status: usize,
 }
 #[derive(Clone, Copy)]
 pub struct Name {
@@ -68,6 +74,9 @@ pub struct Task {
     pub parent: usize,
     pub orphan: bool,
     pub files: [Option<FileHandle>; 16],
+    waiting: Option<WaitCondition>,
+    #[cfg(test_hooks)]
+    timer_wait: bool,
 }
 impl Task {
     const fn empty() -> Self {
@@ -82,6 +91,9 @@ impl Task {
             parent: 0,
             orphan: false,
             files: [const { None }; 16],
+            waiting: None,
+            #[cfg(test_hooks)]
+            timer_wait: false,
         }
     }
 }
@@ -94,7 +106,18 @@ static mut INIT_FRAMES: usize = 0;
 pub fn paged() -> bool {
     matches!(
         CASE,
-        "T08" | "T09" | "T10" | "T11" | "T12" | "T13" | "P01" | "shell"
+        "T08"
+            | "T09"
+            | "T10"
+            | "T11"
+            | "T12"
+            | "T13"
+            | "T14"
+            | "T15"
+            | "T16"
+            | "T17"
+            | "P01"
+            | "shell"
     )
 }
 
@@ -133,7 +156,11 @@ unsafe fn load(elf: &[u8], base: usize) -> Context {
 pub fn init() -> ! {
     unsafe {
         for (i, (name, elf)) in APPS.iter().enumerate() {
-            if matches!(CASE, "T10" | "T11" | "T12" | "T13" | "shell") && i > 0 {
+            if matches!(
+                CASE,
+                "T10" | "T11" | "T12" | "T13" | "T14" | "T15" | "T16" | "T17" | "shell"
+            ) && i > 0
+            {
                 break;
             }
             let base = APP_BASE + i * APP_SIZE;
@@ -164,6 +191,9 @@ pub fn init() -> ! {
                 parent: 0,
                 orphan: false,
                 files: [const { None }; 16],
+                waiting: None,
+                #[cfg(test_hooks)]
+                timer_wait: false,
             };
             NEXT_PID += 1;
         }
@@ -186,21 +216,51 @@ pub unsafe fn next(rotate: bool) -> *const Context {
         TASKS[CURRENT].state = State::Ready;
     }
     let start = if rotate { CURRENT + 1 } else { CURRENT };
-    for n in 0..MAX_TASKS {
-        let index = (start + n) % MAX_TASKS;
-        if TASKS[index].state == State::Ready {
-            CURRENT = index;
-            TASKS[index].state = State::Running;
-            activate(index);
-            return core::ptr::addr_of!(TASKS[index].ctx);
+    loop {
+        complete_waits();
+        for n in 0..MAX_TASKS {
+            let index = (start + n) % MAX_TASKS;
+            if TASKS[index].state == State::Ready {
+                CURRENT = index;
+                TASKS[index].state = State::Running;
+                activate(index);
+                return core::ptr::addr_of!(TASKS[index].ctx);
+            }
         }
+        if (0..MAX_TASKS).any(|i| TASKS[i].state == State::Waiting) {
+            // Shared trap stack has no suspended task call frames. Stay Bare/SIE=0;
+            // WFI may return spuriously, so explicitly poll the pending timer bit.
+            crate::mm::bare();
+            println!("[idle] waiting for event");
+            arm_timer();
+            asm!("csrs sie, {}", in(reg) 1usize << 5);
+            loop {
+                asm!("wfi");
+                let pending: usize;
+                asm!("csrr {}, sip", out(reg) pending);
+                if pending & (1 << 5) != 0 {
+                    break;
+                }
+            }
+            tick();
+            #[cfg(test_hooks)]
+            for index in 0..MAX_TASKS {
+                if TASKS[index].timer_wait {
+                    TASKS[index].timer_wait = false;
+                    TASKS[index].ctx.x[10] = 0;
+                    TASKS[index].state = State::Ready;
+                    println!("[idle] timer event resumed");
+                }
+            }
+            continue;
+        }
+        if paged() {
+            assert_eq!(crate::mm::frame_count(), 0);
+            println!("[resource] all frames reclaimed");
+        }
+        println!("RESULT {} complete", CASE);
+        sbi::shutdown()
     }
-    if paged() {
-        assert_eq!(crate::mm::frame_count(), 0);
-        println!("[resource] all frames reclaimed");
-    }
-    println!("RESULT {} complete", CASE);
-    sbi::shutdown()
 }
 unsafe fn activate(index: usize) {
     if let Some(mem) = &TASKS[index].memory {
@@ -229,7 +289,11 @@ pub unsafe fn exit_current(code: i32) {
     if TASKS[CURRENT].orphan
         || (parent != 0
             && !(0..MAX_TASKS).any(|i| {
-                TASKS[i].pid == parent && matches!(TASKS[i].state, State::Ready | State::Running)
+                TASKS[i].pid == parent
+                    && matches!(
+                        TASKS[i].state,
+                        State::Ready | State::Running | State::Waiting
+                    )
             }))
     {
         TASKS[CURRENT] = Task::empty();
@@ -260,6 +324,9 @@ pub unsafe fn fork_current() -> isize {
         parent: TASKS[CURRENT].pid,
         orphan: false,
         files: TASKS[CURRENT].files.clone(),
+        waiting: None,
+        #[cfg(test_hooks)]
+        timer_wait: false,
     };
     pid as isize
 }
@@ -276,7 +343,7 @@ pub unsafe fn exec_current(command: &str) -> isize {
         return mini_abi::EINVAL;
     }
     let disk_program;
-    let bytes = if matches!(CASE, "T11" | "T12" | "T13" | "shell") {
+    let bytes = if matches!(CASE, "T11" | "T12" | "T13" | "T15" | "T16" | "shell") {
         let program = match crate::fs::read_program(name) {
             Ok(p) => p,
             Err(e) => return e,
@@ -305,7 +372,10 @@ pub unsafe fn exec_current(command: &str) -> isize {
     0
 }
 pub unsafe fn wait_current(pid: usize, status: usize) -> isize {
-    let parent = TASKS[CURRENT].pid;
+    reap(CURRENT, pid, status)
+}
+unsafe fn reap(caller: usize, pid: usize, status: usize) -> isize {
+    let parent = TASKS[caller].pid;
     let matches = |i: usize| {
         TASKS[i].state != State::Free
             && TASKS[i].parent == parent
@@ -318,7 +388,13 @@ pub unsafe fn wait_current(pid: usize, status: usize) -> isize {
     else {
         return mini_abi::EAGAIN;
     };
-    let mem = TASKS[CURRENT].memory.as_ref().unwrap();
+    let Some(mem) = TASKS[caller].memory.as_ref() else {
+        return mini_abi::ENOSYS;
+    };
+    #[cfg(test_hooks)]
+    if crate::test_hooks::writeback() {
+        return mini_abi::EFAULT;
+    }
     if mem
         .copy_out(status, &TASKS[index].exit.to_le_bytes())
         .is_err()
@@ -334,6 +410,61 @@ pub unsafe fn wait_current(pid: usize, status: usize) -> isize {
         println!("[resource] baseline restored frames={}", frames);
     }
     result as isize
+}
+pub unsafe fn wait_blocking(pid: usize, status: usize) -> isize {
+    // First detect ECHILD; validate even when the child has not exited.
+    let parent = TASKS[CURRENT].pid;
+    if !(0..MAX_TASKS).any(|i| {
+        TASKS[i].state != State::Free
+            && TASKS[i].parent == parent
+            && (pid == usize::MAX || TASKS[i].pid == pid)
+    }) {
+        return mini_abi::ECHILD;
+    }
+    let Some(mem) = &TASKS[CURRENT].memory else {
+        return mini_abi::ENOSYS;
+    };
+    if !mem.valid(status, 4, true) {
+        return mini_abi::EFAULT;
+    }
+    let result = wait_current(pid, status);
+    if result != mini_abi::EAGAIN {
+        return result;
+    }
+    TASKS[CURRENT].waiting = Some(WaitCondition { pid, status });
+    TASKS[CURRENT].state = State::Waiting;
+    if CASE == "T17" {
+        println!("[wait] parked parent={} child={}", parent, pid);
+    }
+    0 // Internal placeholder; trap must not overwrite the deferred return value.
+}
+unsafe fn complete_waits() {
+    for caller in 0..MAX_TASKS {
+        if TASKS[caller].state != State::Waiting {
+            continue;
+        }
+        let Some(condition) = TASKS[caller].waiting else {
+            continue;
+        };
+        let result = reap(caller, condition.pid, condition.status);
+        if result == mini_abi::EAGAIN {
+            continue;
+        }
+        TASKS[caller].waiting = None;
+        TASKS[caller].ctx.x[10] = result as usize;
+        TASKS[caller].state = State::Ready;
+        if CASE == "T17" {
+            println!(
+                "[wait] resumed parent={} result={}",
+                TASKS[caller].pid, result
+            );
+        }
+    }
+}
+#[cfg(test_hooks)]
+pub unsafe fn wait_test_timer() {
+    TASKS[CURRENT].state = State::Waiting;
+    TASKS[CURRENT].timer_wait = true;
 }
 pub fn arm_timer() {
     let time: usize;

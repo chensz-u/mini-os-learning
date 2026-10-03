@@ -48,10 +48,12 @@ def build(case):
     env = dict(os.environ, MINI_OS_CASE=case)
     scenarios = {"T03": ["hello"], "T04": ["badsys"], "T05": ["batch_a", "fault", "breakpoint", "batch_d"],
                  "T06": ["yield_a", "yield_b"], "T07": ["spin", "peer"],
-                 "T08": ["isolate_a", "isolate_b"], "T09": ["protect", "peer"], "T10": ["lifecycle", "exec_child"], "P01": ["orphan"]}
-    file_case=case in ["T11","T12","T13","shell"]
+                 "T08": ["isolate_a", "isolate_b"], "T09": ["protect", "peer"], "T10": ["lifecycle", "exec_child"], "P01": ["orphan"], "T14": ["stability", "exec_child"], "T17": ["waitcheck"]}
+    file_case=case in ["T11","T12","T13","T15","T16","shell"]
     file_programs=["shell","hello","sum","cat","writefile","fault","breakpoint","fscheck","lifecycle","exec_child","isolate_a","isolate_b","spin","peer","badsys","ls","ps","free","capacity"]
-    if case not in scenarios and case not in ["T01","T02","T11","T12","T13","shell"]:
+    if case in ["T15", "T16"]:
+        file_programs.append({"T15": "filemodel", "T16": "failpaths"}[case])
+    if case not in scenarios and case not in ["T01","T02","T11","T12","T13","T15","T16","shell"]:
         raise SystemExit(f"Unknown CASE: {case}")
     apps = file_programs if file_case else scenarios.get(case, [])
     target = pathlib.Path(env.get("CARGO_TARGET_DIR", ROOT / "target"))
@@ -68,7 +70,7 @@ def build(case):
         subprocess.run(["cargo", "build", "--locked", "-p", "mini-user", "--bin", name, "--release", "--target", TARGET], cwd=ROOT, env=app_env, check=True)
         copy_generated(target / TARGET / "release" / name, app_dir / name)
         subprocess.run(["riscv64-linux-gnu-objcopy","--strip-debug",str(app_dir/name)],check=True)
-    embedded=["capacity" if case=="T13" else "shell"] if file_case else apps
+    embedded=[{"T13":"capacity","T15":"filemodel","T16":"failpaths"}.get(case,"shell")] if file_case else apps
     lines = [f'({json_name(name)}, include_bytes!({json_name(str(app_dir / name))})),\n' for name in embedded]
     (BUILD / "apps.rs").write_text("pub static APPS: &[(&str, &[u8])] = &[\n" + "".join(lines) + "];\n")
     subprocess.run(["cargo", "build", "--locked", "-p", "mini-os", "--release", "--target", TARGET], cwd=ROOT, env=env, check=True)

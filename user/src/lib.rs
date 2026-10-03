@@ -35,6 +35,11 @@ pub fn exec(command: &str) -> isize {
     syscall(EXEC, [command.as_ptr() as usize, command.len(), 0])
 }
 pub fn waitpid(pid: usize, status: &mut i32) -> isize {
+    let result = syscall(WAITPID_BLOCK, [pid, status as *mut i32 as usize, 0]);
+    if result != ENOSYS {
+        return result;
+    }
+    // New applications can still run against an older kernel.
     loop {
         let r = syscall(WAITPID, [pid, status as *mut i32 as usize, 0]);
         if r != EAGAIN {
