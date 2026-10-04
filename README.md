@@ -2,9 +2,13 @@
 
 使用 Rust 在 QEMU RISC-V64 `virt` 中逐步制作的小型教学操作系统。面向学过一点 C 和计算机组成、正在学习 Rust 的学生，提供 22 章中文教程、18 项实验、可运行历史快照和真实 QEMU 检查。
 
-本地未发布改进增加兼容旧 ABI 的[阻塞 waitpid](docs/design/wait-blocking.md)、T14 千轮生命周期、T15 固定种子文件模型、T16 分配失败注入及 T17 等待/唤醒/idle 验证。[L18](labs/L18/README.md)提供独立状态机实现实验；[本轮记录](docs/iterations/2026-10-03-blocking-wait.md)区分实际结果和限制。最新已发布版本仍为 v0.4.1，本轮没有远程写入。串口输入仍轮询，设备错误仍可能 panic。
+当前开发版本包含兼容旧 ABI 的[阻塞 waitpid](docs/design/wait-blocking.md)、T14 千轮生命周期、T15 固定种子文件模型、T16 分配失败注入及 T17 等待/唤醒/idle 验证。[L18](labs/L18/README.md)提供独立状态机实现实验；[历史记录](docs/iterations/2026-10-03-blocking-wait.md)区分当轮实际结果和限制。最新带版本标签的发布仍为 v0.4.1；开发分支改进没有另发 Release。串口输入仍轮询，设备错误仍可能 panic。
 
-当前为 **v0.4.1：在 M3 上完善稳健性和使用体验**。新增引号参数、八条命令历史、ls/ps/free、资源用满后的回收验证和保留数据的程序更新工具，见 [v0.4 使用说明](docs/updates-v04.md)。在 M1 启动、M2 用户系统调用及轮转/定时抢占上，加入 Sv39 独立用户页与段权限、完整用户缓冲区检查、eager fork/exec/wait、VirtIO + easy-fs 文件读写和正常关闭持久保存。shell 在用户态运行，外部命令从映像中的 ELF 执行。M3 仍是单核、整数现场、最多 8 个进程的教学系统；没有 COW、多核、浮点上下文、网络、GUI、完整 POSIX 或突然断电恢复。
+当前源码为 **v0.5 开发版内存升级**；已发布v0.4.1仍作为历史版本。新增引号参数、八条命令历史、ls/ps/free、资源用满后的回收验证和保留数据的程序更新工具，见 [v0.4 使用说明](docs/updates-v04.md)。在 M1 启动、M2 用户系统调用及轮转/定时抢占上，加入 Sv39 独立用户页与段权限、完整用户缓冲区检查、默认COW fork/exec/wait、VirtIO + easy-fs 文件读写和正常关闭持久保存。shell 在用户态运行，外部命令从映像中的 ELF 执行。M3 仍是单核、整数现场、最多 8 个进程的教学系统；没有多核、浮点上下文、网络、GUI、完整 POSIX 或突然断电恢复。
+
+新版正常 Shell 和分页场景使用[独立内核 Sv39 页表](docs/design/kernel-address-space.md)：内核 RX/R/RW 分段、主栈 guard、两页异常过渡，Rust/调度/idle 保持内核页表；用户页表只映射自身页和 U=0 过渡页。T24—T27 实测四种内核保护异常，T28 验证用户隔离，T29 检查整数现场。早期启动与 T01—T07 无分页课程仍保留 Bare。
+
+累计改进的本地验收为 30 个实际 QEMU 场景、54 项 Rust 和 32 项 Python 检查；T14 默认千轮、T18 八轮、T19 完整失败矩阵。另有 eager/COW 对照、升级及正常 Shell 验证，见[内核地址空间记录](docs/iterations/2026-10-04-kernel-address-space.md)与[本次集成核对](docs/iterations/2026-10-04-github-integration.md)。远程检查以对应提交的 Actions 为准。
 
 ## 快速开始
 
@@ -58,7 +62,7 @@ M1 为 `v0.1.0` / `lesson-00`—`lesson-07`；M2 为 `v0.2.0` / `lesson-08`—`l
 | `make run` | 默认用户 shell，保留已有手动映像 |
 | `make host-test` | 纯逻辑、文件/更新、运行器与构建产物回归 |
 | `make fmt`、`make docs` | 本项目格式、22 章/18 实验、本地链接及标签 |
-| `make test` | T01—T17 与 P01 共 18 个实际 QEMU 场景 |
+| `make test` | T01—T29 与 P01 共 30 个 QEMU 场景；各轮实际结果见验证记录 |
 | `make upgrade-test` | 用独立 v0.3 磁盘实测升级程序、保留用户文件和重启读取 |
 | `make test CASE=T08` | 受控页耗尽恢复、同 VA 隔离 |
 | `make test CASE=T09` | 合法/非法跨页、保护异常和后续任务 |
@@ -69,6 +73,7 @@ M1 为 `v0.1.0` / `lesson-00`—`lesson-07`；M2 为 `v0.2.0` / `lesson-08`—`l
 | `make test CASE=T14` | 同次启动千轮生命周期，分别检查 Frame 与实际堆基线 |
 | `make test CASE=T15`、`CASE=T16` | 固定种子文件模型、测试专用分配失败恢复 |
 | `make test CASE=T17` | 阻塞等待、唤醒、等待孤儿及 idle 测试事件 |
+| `make test CASE=T18` | 专用临时盘上的跨进程 fd 生命周期；默认8轮，`MINI_OS_FD_ROUNDS=1` 可 smoke，run/debug入口拒绝此场景 |
 | `python3 scripts/check_lab18.py` | 固定本地基线的 L18 GREEN/RED/GREEN 与源码恢复 |
 | `make io-error-test` | 临时只读磁盘实际写错，预期观察 kernel panic；不代表错误恢复 |
 | `make fs-image` | 单独创建 fs.img；已有映像拒绝 |
@@ -82,3 +87,11 @@ M1 为 `v0.1.0` / `lesson-00`—`lesson-07`；M2 为 `v0.2.0` / `lesson-08`—`l
 正常构建更新用户 ELF，但不改已有磁盘里的程序。使用 `make fs-update` 显式更新程序并保留用户文件；`FORCE=1` 仍是清空重建。T11/T12/T13 使用独立 test 映像，不覆盖手动 fs.img。文件容量与接口边界见[文件设计](docs/design/files.md)。
 
 教材围绕本项目源码独立编写，机制学习参考 [rCore 官方教程](https://rcore-os.cn/rCore-Tutorial-Book-v3/)。easy-fs 直接复用固定上游，VirtIO 与堆分配使用已记录依赖，详见[第三方来源](THIRD_PARTY.md)。本项目源码与新增文字采用 [GPL-3.0](LICENSE)，第三方材料保留各自许可。
+
+T19：`make test CASE=T19` 在独立测试盘上实测两种地址空间的 fork/exec Frame 次数，逐点注入并验证回滚与恢复；默认完整枚举、重复2次。`MINI_OS_FRAME_LIMIT=3 MINI_OS_FRAME_REPEATS=1` 仅用于 smoke。控制接口仅编译进 T19；正常 shell 不含三个 rollback 测试程序。
+
+## v0.5 本地内存升级
+
+普通fork默认COW；正常Shell新增`cowdemo`、`heapdemo`、`vmstat`。用户可调用MiniOS自定义`brk/sbrk`，堆首次访问清零物化；内核缓冲区同样处理COW和lazy。旧MEMINFO ABI不变。设计、ABI及限制见[内存设计](docs/design/cow-lazy-heap.md)。
+
+`make test CASE=T20`验证功能，T21验证任务/操作窗口内Frame失败与回滚，T22验证8轮生命周期组合，T23为独立启动的复制/物理页对比。T16/T19保留明确eager分配矩阵，其余默认cow。`FORK_MODE=eager make build CASE=shell`仅用于对照，默认构建无需设置变量。测试磁盘场景T20—T22必须走test入口，不使用run/debug的手动镜像。

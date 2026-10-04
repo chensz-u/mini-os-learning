@@ -4,6 +4,11 @@ use core::{
     fmt::{self, Write},
 };
 pub use mini_abi::*;
+#[cfg(reg_entry)]
+mod register_entry;
+pub mod vm_support;
+#[cfg(reg_entry)]
+core::arch::global_asm!(include_str!("register_entry.S"));
 
 pub fn syscall(id: usize, args: [usize; 3]) -> isize {
     let result: isize;
@@ -33,6 +38,51 @@ pub fn fork() -> isize {
 }
 pub fn exec(command: &str) -> isize {
     syscall(EXEC, [command.as_ptr() as usize, command.len(), 0])
+}
+pub fn brk(address: usize) -> isize {
+    syscall(BRK, [address, 0, 0])
+}
+pub fn sbrk(increment: isize) -> isize {
+    let old = brk(0);
+    if old < 0 {
+        return old;
+    }
+    let next = if increment >= 0 {
+        (old as usize).checked_add(increment as usize)
+    } else {
+        (old as usize).checked_sub(increment.unsigned_abs())
+    };
+    let Some(next) = next else {
+        return EINVAL;
+    };
+    // Zero is BRK's query selector, never an adjustment destination.
+    if next == 0 {
+        return EINVAL;
+    }
+    let result = brk(next);
+    if result < 0 {
+        result
+    } else if result as usize == next {
+        old
+    } else {
+        EINVAL
+    }
+}
+pub fn vmstat() -> VmInfo {
+    let mut info = VmInfo::default();
+    assert_eq!(
+        syscall(
+            VMSTAT,
+            [
+                &mut info as *mut _ as usize,
+                core::mem::size_of::<VmInfo>(),
+                1
+            ]
+        ),
+        0
+    );
+    assert_eq!(info.version, 1);
+    info
 }
 pub fn waitpid(pid: usize, status: &mut i32) -> isize {
     let result = syscall(WAITPID_BLOCK, [pid, status as *mut i32 as usize, 0]);
@@ -98,6 +148,7 @@ macro_rules! print { ($($a:tt)*) => { $crate::print(format_args!($($a)*)) }; }
 macro_rules! println { () => { $crate::print!("\n") }; ($($a:tt)*) => { $crate::print(format_args!("{}\n", format_args!($($a)*))) }; }
 #[no_mangle]
 #[link_section = ".text.entry"]
+#[cfg(not(reg_entry))]
 pub extern "C" fn _start(argc: usize, argv: usize) -> ! {
     extern "C" {
         fn main(argc: usize, argv: usize) -> i32;

@@ -6,12 +6,54 @@ import sys
 import os
 import select
 import time
+import re
+import hashlib
+import shutil
+import datetime
 from build import build
 from run import command
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
+def verify_t17_fault_wait(text):
+    """Validate the bounded fault phase; other T17 waits retain their own rules."""
+    lines = text.splitlines()
+    start = "USER wait all-waiting idle-resumed=ok"
+    end = "USER wait fault-exit rounds=16 status=-11 slots=reused resources=restored"
+    if lines.count(start) != 1 or lines.count(end) != 1:
+        raise AssertionError("T17: missing or duplicate fault-phase boundary")
+    begin, finish = lines.index(start), lines.index(end)
+    if begin >= finish:
+        raise AssertionError("T17: reversed fault-phase boundaries")
+    events = [line for line in lines[begin + 1:finish]
+              if line.startswith(("[wait]", "[fault]", "[task]"))]
+    if len(events) != 16 * 4:
+        raise AssertionError("T17: expected 16 complete park/fault/exit/resume chains")
+    parent = None
+    children = set()
+    for round_index in range(16):
+        parked, fault, exited, resumed = events[round_index * 4:round_index * 4 + 4]
+        park = re.fullmatch(r"\[wait\] parked parent=([1-9][0-9]*) child=([1-9][0-9]*)", parked)
+        wake = re.fullmatch(r"\[wait\] resumed parent=([1-9][0-9]*) result=([1-9][0-9]*)", resumed)
+        if not park or not wake or not re.fullmatch(
+                r"\[fault\] waitcheck cause=2 pc=0x[0-9a-fA-F]+ address=0x[0-9a-fA-F]+", fault
+        ) or exited != "[task] waitcheck exit=-11":
+            raise AssertionError(f"T17: invalid fault chain at round {round_index + 1}")
+        pid, child = park.groups()
+        if wake.groups() != (pid, child) or pid == child or child in children:
+            raise AssertionError(f"T17: PID mismatch/duplicate at round {round_index + 1}")
+        if parent is not None and pid != parent:
+            raise AssertionError("T17: fault rounds must use the same parent")
+        parent = pid
+        children.add(child)
+
 def verify(case, text, rules):
     text=text.replace("\r\n","\n")
+    if case in ["T24","T25","T26","T27","T28","T29"]:
+        from kernel_acceptance import verify as verify_kernel
+        verify_kernel(case,text)
+    if case in ["T20", "T21", "T22", "T23"]:
+        from vm_acceptance import verify as verify_vm
+        verify_vm(case, text)
     if "USER PANIC" in text:
         raise AssertionError(f"{case}: unexpected user panic")
     for marker in rules["required"]:
@@ -29,8 +71,65 @@ def verify(case, text, rules):
     for marker,count in rules.get("counts",{}).items():
         if text.count(marker)!=count:
             raise AssertionError(f"{case}: expected {count} occurrences of {marker!r}, got {text.count(marker)}")
+    if case == "T17":
+        verify_t17_fault_wait(text)
+    if case == "T19":
+        from frame_acceptance import verify_frame_rollback
+        verify_frame_rollback(text)
+    if case == "T18":
+        lines = text.splitlines()
+        for marker, count in rules.get("counts", {}).items():
+            if lines.count(marker) != count:
+                raise AssertionError(f"T18: exact event count mismatch: {marker!r}")
+        baseline = re.findall(r"^USER fd baseline frames=([0-9]+) heap=([0-9]+)$", text, re.M)
+        finish = re.findall(r"^USER fd lifecycle rounds=([0-9]+) complete$", text, re.M)
+        rows = re.findall(r"^USER fd round=([0-9]+) tasks=1 frames=([0-9]+) heap=([0-9]+) restored=ok$", text, re.M)
+        if len(baseline) != 1 or len(finish) != 1 or not 1 <= int(finish[0]) <= 64:
+            raise AssertionError("T18: invalid resource baseline or round count")
+        rounds = int(finish[0])
+        if rows != [(str(i), *baseline[0]) for i in range(rounds)]:
+            raise AssertionError("T18: missing/mismatched per-round resources")
+        cursor = text.index(f"USER fd baseline frames={baseline[0][0]} heap={baseline[0][1]}\n")
+        expected = {
+            "shared": ["[task] fd_lifecycle exit=21", "USER fd shared bytes=abc exit=21 implicit-close=ok"],
+            "independent": ["USER fd independent bytes=ab/ab"],
+            "parent-close": ["[task] fd_lifecycle exit=22", "USER fd parent-close old=b reused=ab closed=-9 exit=22"],
+            "child-close": ["[task] fd_lifecycle exit=23", "USER fd child-close parent=c reused=a closed=-9 exit=23"],
+            "exec": ["USER fd exec fd=3 byte=b write=-9 exit=24", "[task] fd_exec_check exit=24",
+                     "USER fd exec-parent byte=c exit=24", "[task] fd_lifecycle exit=25",
+                     "USER fd exec-failed=-2 child=b parent=c write=-9 exit=25"],
+            "orphan": ["[task] fd_lifecycle exit=31", "USER fd orphan parent=0 byte=b write=-9 exit=32",
+                       "[task] fd_lifecycle exit=32"],
+        }
+        warm = [line for line in text[:cursor].splitlines() if line in rules["counts"]]
+        if warm != expected["exec"][:2]:
+            raise AssertionError("T18: invalid warmup exec chain")
+        phases = list(expected)
+        for i in range(rounds):
+            resource = f"USER fd round={i} tasks=1 frames={baseline[0][0]} heap={baseline[0][1]} restored=ok\n"
+            for phase_index, phase in enumerate(phases):
+                marker = f"USER fd phase {phase} round={i}\n"
+                found = text.find(marker, cursor)
+                if found < 0 or text.count(marker) != 1 or lines.count(marker.rstrip("\n")) != 1:
+                    raise AssertionError(f"T18: invalid phase order/count: {phase} round={i}")
+                cursor = found + len(marker)
+                boundary = resource if phase == "orphan" else f"USER fd phase {phases[phase_index + 1]} round={i}\n"
+                stop = text.find(boundary, cursor)
+                if stop < 0:
+                    raise AssertionError(f"T18: missing phase boundary: {phase} round={i}")
+                events = [line for line in text[cursor:stop].splitlines() if line in rules["counts"]]
+                if events != expected[phase]:
+                    raise AssertionError(f"T18: wrong result/exit chain: {phase} round={i}")
+            marker = resource
+            found = text.find(marker, cursor)
+            if found < 0:
+                raise AssertionError(f"T18: resources before round completion: {i}")
+            cursor = found + len(marker)
+        if text.find(f"USER fd lifecycle rounds={rounds} complete\n", cursor) < 0:
+            raise AssertionError("T18: completion before final resource check")
 
 def boot(case, rules, image=None, stdin=None, suffix=""):
+    started=datetime.datetime.now(datetime.timezone.utc).isoformat()
     proc = subprocess.Popen(command(image), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     timed_out = False
     prefix = b""
@@ -57,6 +156,13 @@ def boot(case, rules, image=None, stdin=None, suffix=""):
     logs = ROOT / "tests/logs"
     logs.mkdir(parents=True, exist_ok=True)
     (logs / f"{case}{suffix}.log").write_text(text)
+    loaded=next((a.split('loader,file=',1)[1].split(',addr=',1)[0] for a in proc.args if a.startswith('loader,file=')),None)
+    kernel=pathlib.Path(loaded).with_suffix('.elf') if loaded else None
+    if kernel:shutil.copy2(kernel,logs/f"{case}{suffix}.kernel.elf")
+    (logs/f"{case}{suffix}.run.json").write_text(json.dumps({
+        "command":proc.args,"started_utc":started,"ended_utc":datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "exit":proc.returncode,"timed_out":timed_out,"kernel_sha256":hashlib.sha256(kernel.read_bytes()).hexdigest() if kernel else None,
+        "log_sha256":hashlib.sha256((logs/f"{case}{suffix}.log").read_bytes()).hexdigest()},indent=2))
     if readiness_error:
         raise AssertionError(readiness_error)
     live = rules.get("mode") == "observed-live"
@@ -67,9 +173,27 @@ def boot(case, rules, image=None, stdin=None, suffix=""):
     if proc.returncode != 0 and not (live and timed_out):
         raise AssertionError(f"{case}: QEMU exit {proc.returncode}, see tests/logs/{case}.log")
     verify(case, text, rules)
+    if case in ["T08","T09","T10","T11","T12","T13","T14","T15","T16","T17","T18","T19","T20","T21","T22","T23","P01"]:
+        from kernel_acceptance import verify as verify_kernel
+        verify_kernel(case,text)
+    if case in ["T24","T25","T26","T27"]:
+        from kernel_acceptance import verify_probe_elf
+        verify_probe_elf(case,text,ROOT/"build/kernel.elf")
     return text
 
 def run(case,rules):
+    if case == "T19":
+        limit = int(os.environ.get("MINI_OS_FRAME_LIMIT", "0"))
+        repeats = int(os.environ.get("MINI_OS_FRAME_REPEATS", "2"))
+        if not 0 <= limit <= 256 or repeats not in [1, 2]:
+            raise ValueError("T19: limit must be 0..256 and repeats 1..2")
+        rules = dict(rules, required=rules["required"] + [f"USER rollback plan repeats={repeats} limit={limit}"])
+    if case == "T18":
+        rounds = int(os.environ.get("MINI_OS_FD_ROUNDS", "8"))
+        if not 1 <= rounds <= 64:
+            raise ValueError("MINI_OS_FD_ROUNDS must be 1..64")
+        rules = dict(rules, required=[m.replace("rounds=8", f"rounds={rounds}") for m in rules["required"]],
+                     counts={m: rounds + 1 if n == 9 else rounds for m, n in rules["counts"].items()})
     if case == "T14":
         rounds = int(os.environ.get("MINI_OS_ROUNDS", "1000"))
         if not 1 <= rounds <= 10000:
@@ -78,7 +202,7 @@ def run(case,rules):
                      counts={"USER exec child exit=23": rounds})
     build(case)
     image=None
-    if case in ["T11","T12","T13","T15","T16"]:
+    if case in ["T11","T12","T13","T15","T16","T18","T19","T20","T21","T22","T29"]:
         image=ROOT/"build"/f"test-{case}.img"
         fixtures = ["--test-fixtures"] if case in ["T11", "T12"] else []
         subprocess.run([sys.executable,str(ROOT/"scripts/fs_image.py"),"--image",str(image),"--apps","build/fs-apps","--force"] + fixtures,check=True)

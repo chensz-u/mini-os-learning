@@ -103,6 +103,7 @@ static mut TICKS: usize = 0;
 static mut OBSERVED: bool = false;
 static mut NEXT_PID: usize = 1;
 static mut INIT_FRAMES: usize = 0;
+static mut BENCH_START_HEAP: usize = 0;
 pub fn paged() -> bool {
     matches!(
         CASE,
@@ -116,7 +117,15 @@ pub fn paged() -> bool {
             | "T15"
             | "T16"
             | "T17"
+            | "T18"
+            | "T19"
+            | "T20"
+            | "T21"
+            | "T22"
+            | "T23"
             | "P01"
+            | "T28"
+            | "T29"
             | "shell"
     )
 }
@@ -155,25 +164,68 @@ unsafe fn load(elf: &[u8], base: usize) -> Context {
 }
 pub fn init() -> ! {
     unsafe {
+        if CASE == "T23" {
+            BENCH_START_HEAP = crate::mm::memory_info().used;
+        }
         for (i, (name, elf)) in APPS.iter().enumerate() {
             if matches!(
                 CASE,
-                "T10" | "T11" | "T12" | "T13" | "T14" | "T15" | "T16" | "T17" | "shell"
+                "T10"
+                    | "T11"
+                    | "T12"
+                    | "T13"
+                    | "T14"
+                    | "T15"
+                    | "T16"
+                    | "T17"
+                    | "T18"
+                    | "T19"
+                    | "T20"
+                    | "T21"
+                    | "T22"
+                    | "T23"
+                    | "T28"
+                    | "T29"
+                    | "shell"
             ) && i > 0
             {
                 break;
             }
             let base = APP_BASE + i * APP_SIZE;
             let (ctx, memory) = if paged() {
-                let (mut mem, pc, sp, argv) =
-                    crate::mm::Memory::from_elf(elf, &[name]).expect("load initial ELF");
+                let (mut mem, pc, sp, argv) = if CASE == "T28" {
+                    extern "C" {
+                        static stext: u8;
+                        static srodata: u8;
+                        static sheap: u8;
+                        static strampoline: u8;
+                        static stransition: u8;
+                    }
+                    let values = [
+                        core::ptr::addr_of!(stext) as usize,
+                        core::ptr::addr_of!(srodata) as usize,
+                        core::ptr::addr_of!(sheap) as usize,
+                        core::ptr::addr_of!(strampoline) as usize,
+                        core::ptr::addr_of!(stransition) as usize,
+                    ]
+                    .map(|v| alloc::format!("{:x}", v));
+                    crate::mm::Memory::from_elf(
+                        elf,
+                        &[
+                            name, &values[0], &values[1], &values[2], &values[3], &values[4],
+                        ],
+                    )
+                } else {
+                    crate::mm::Memory::from_elf(elf, &[name])
+                }
+                .expect("load initial ELF");
                 if CASE == "T09" && i == 0 {
                     mem.map_data_page(0x400000).unwrap();
                 }
                 let mut ctx = Context::zero();
                 ctx.pc = pc;
                 ctx.x[2] = sp;
-                ctx.x[10] = 1;
+                ctx.x[10] = if CASE == "T28" { 6 } else { 1 };
                 ctx.x[11] = argv;
                 ctx.status = 1 << 5;
                 (ctx, Some(mem))
@@ -204,14 +256,25 @@ pub fn init() -> ! {
         }
         CURRENT = 0;
         TASKS[0].state = State::Running;
+        if let Some(mem) = &TASKS[0].memory {
+            mem.audit_user();
+            println!("[umap] verified supervisor_pages=2 global_transition=1 broad_ram=0 mmio=0");
+        }
         activate(0);
         extern "C" {
             fn enter_user(ctx: *const Context) -> !;
+        }
+        if !paged() {
+            extern "C" {
+                fn legacy_enter_user(ctx: *const Context) -> !;
+            }
+            legacy_enter_user(core::ptr::addr_of!(TASKS[0].ctx))
         }
         enter_user(core::ptr::addr_of!(TASKS[0].ctx))
     }
 }
 pub unsafe fn next(rotate: bool) -> *const Context {
+    crate::mm::kernel::assert_active();
     if TASKS[CURRENT].state == State::Running {
         TASKS[CURRENT].state = State::Ready;
     }
@@ -228,9 +291,10 @@ pub unsafe fn next(rotate: bool) -> *const Context {
             }
         }
         if (0..MAX_TASKS).any(|i| TASKS[i].state == State::Waiting) {
-            // Shared trap stack has no suspended task call frames. Stay Bare/SIE=0;
+            // Shared trap stack has no suspended task call frames. Stay kernel Sv39/SIE=0;
             // WFI may return spuriously, so explicitly poll the pending timer bit.
-            crate::mm::bare();
+            crate::mm::kernel::assert_active();
+            println!("[idle] kernel satp={:#x}", crate::mm::kernel::current());
             println!("[idle] waiting for event");
             arm_timer();
             asm!("csrs sie, {}", in(reg) 1usize << 5);
@@ -255,9 +319,34 @@ pub unsafe fn next(rotate: bool) -> *const Context {
             continue;
         }
         if paged() {
-            assert_eq!(crate::mm::frame_count(), 0);
-            println!("[resource] all frames reclaimed");
+            assert_eq!(crate::mm::frame_count(), crate::mm::kernel::baseline());
+            crate::mm::kernel::assert_active();
+            assert_eq!(
+                crate::mm::fork_snapshot().0,
+                0,
+                "all user data pages reclaimed"
+            );
+            println!(
+                "[resource] resident frames={} user=0 temporary=0 satp={:#x}",
+                crate::mm::kernel::baseline(),
+                crate::mm::kernel::current()
+            );
+            println!("[resource] all user frames reclaimed");
+            if CASE == "T23" {
+                let used = crate::mm::memory_info().used;
+                let baseline = BENCH_START_HEAP;
+                assert_eq!(used, baseline);
+                assert_eq!(crate::mm::fork_snapshot().0, 0);
+                println!(
+                    "[resource] vmbench frames={} data=0 heap={} baseline={}",
+                    crate::mm::kernel::baseline(),
+                    used,
+                    baseline
+                );
+            }
         }
+        #[cfg(switch_probe)]
+        crate::trap::summary();
         println!("RESULT {} complete", CASE);
         sbi::shutdown()
     }
@@ -266,10 +355,13 @@ unsafe fn activate(index: usize) {
     if let Some(mem) = &TASKS[index].memory {
         mem.activate();
     } else {
+        assert!(!paged(), "paged task must own its address space");
         crate::mm::bare();
     }
 }
 pub unsafe fn exit_current(code: i32) {
+    #[cfg(frame_audit)]
+    crate::frame_audit::exiting(TASKS[CURRENT].pid);
     TASKS[CURRENT].exit = code;
     TASKS[CURRENT].state = State::Zombie;
     TASKS[CURRENT].memory.take();
@@ -303,12 +395,19 @@ pub unsafe fn fork_current() -> isize {
     let Some(index) = (0..MAX_TASKS).find(|&i| TASKS[i].state == State::Free) else {
         return mini_abi::EAGAIN;
     };
-    let Some(mem) = &TASKS[CURRENT].memory else {
+    let files = TASKS[CURRENT].files.clone();
+    let Some(mem) = TASKS[CURRENT].memory.as_mut() else {
         return mini_abi::ENOSYS;
     };
-    let Ok(memory) = mem.clone_eager() else {
+    let before = crate::mm::fork_snapshot();
+    let Ok(memory) = (if crate::FORK_EAGER {
+        mem.clone_eager()
+    } else {
+        mem.clone_cow()
+    }) else {
         return mini_abi::ENOMEM;
     };
+    crate::mm::fork_committed(before);
     let mut ctx = TASKS[CURRENT].ctx;
     ctx.x[10] = 0;
     let pid = NEXT_PID;
@@ -323,7 +422,7 @@ pub unsafe fn fork_current() -> isize {
         pid,
         parent: TASKS[CURRENT].pid,
         orphan: false,
-        files: TASKS[CURRENT].files.clone(),
+        files,
         waiting: None,
         #[cfg(test_hooks)]
         timer_wait: false,
@@ -343,7 +442,21 @@ pub unsafe fn exec_current(command: &str) -> isize {
         return mini_abi::EINVAL;
     }
     let disk_program;
-    let bytes = if matches!(CASE, "T11" | "T12" | "T13" | "T15" | "T16" | "shell") {
+    let bytes = if matches!(
+        CASE,
+        "T11"
+            | "T12"
+            | "T13"
+            | "T15"
+            | "T16"
+            | "T18"
+            | "T19"
+            | "T20"
+            | "T21"
+            | "T22"
+            | "T29"
+            | "shell"
+    ) {
         let program = match crate::fs::read_program(name) {
             Ok(p) => p,
             Err(e) => return e,
@@ -388,18 +501,15 @@ unsafe fn reap(caller: usize, pid: usize, status: usize) -> isize {
     else {
         return mini_abi::EAGAIN;
     };
-    let Some(mem) = TASKS[caller].memory.as_ref() else {
+    let Some(mem) = TASKS[caller].memory.as_mut() else {
         return mini_abi::ENOSYS;
     };
     #[cfg(test_hooks)]
     if crate::test_hooks::writeback() {
         return mini_abi::EFAULT;
     }
-    if mem
-        .copy_out(status, &TASKS[index].exit.to_le_bytes())
-        .is_err()
-    {
-        return mini_abi::EFAULT;
+    if let Err(error) = mem.copy_out(status, &TASKS[index].exit.to_le_bytes()) {
+        return error;
     }
     let result = TASKS[index].pid;
     TASKS[index] = Task::empty();
@@ -433,7 +543,7 @@ pub unsafe fn wait_blocking(pid: usize, status: usize) -> isize {
     }
     TASKS[CURRENT].waiting = Some(WaitCondition { pid, status });
     TASKS[CURRENT].state = State::Waiting;
-    if CASE == "T17" {
+    if matches!(CASE, "T17" | "T29") {
         println!("[wait] parked parent={} child={}", parent, pid);
     }
     0 // Internal placeholder; trap must not overwrite the deferred return value.
@@ -453,7 +563,7 @@ unsafe fn complete_waits() {
         TASKS[caller].waiting = None;
         TASKS[caller].ctx.x[10] = result as usize;
         TASKS[caller].state = State::Ready;
-        if CASE == "T17" {
+        if matches!(CASE, "T17" | "T29") {
             println!(
                 "[wait] resumed parent={} result={}",
                 TASKS[caller].pid, result

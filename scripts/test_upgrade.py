@@ -21,9 +21,13 @@ def session(checkout, image, name, commands, required):
     previous = run.ROOT
     run.ROOT = checkout
     try:
-        return boot(name, {"required": required,
+        text=boot(name, {"required": required,
                            "forbidden": ["KERNEL PANIC", "[fault]"],
                            "timeout": 20}, image=image, stdin=commands)
+        if checkout==ROOT:
+            from kernel_acceptance import verify
+            verify('T11',text)
+        return text
     finally:
         run.ROOT = previous
 

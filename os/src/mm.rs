@@ -1,6 +1,6 @@
-//! Sv39 with shared supervisor-only identity mappings; user buffers are translated explicitly.
+//! Separate kernel/user Sv39 trees; physical user buffers are translated explicitly.
 use alloc::{
-    alloc::{alloc_zeroed, dealloc, Layout},
+    alloc::{alloc, alloc_zeroed, dealloc, Layout},
     vec::Vec,
 };
 use buddy_system_allocator::LockedHeap;
@@ -13,10 +13,38 @@ const R: usize = 2;
 const W: usize = 4;
 const X: usize = 8;
 const U: usize = 16;
+const COW: usize = 1 << 8;
+mod access;
+pub mod kernel;
+pub use access::AccessError;
+static DATA_FRAMES: AtomicUsize = AtomicUsize::new(0);
+static PEAK_FRAMES: AtomicUsize = AtomicUsize::new(0);
+static COW_COPIES: AtomicUsize = AtomicUsize::new(0);
+static COW_REUSES: AtomicUsize = AtomicUsize::new(0);
+static LAZY_PAGES: AtomicUsize = AtomicUsize::new(0);
+static EAGER_BYTES: AtomicUsize = AtomicUsize::new(0);
+static LAST_FORK_DATA: AtomicUsize = AtomicUsize::new(0);
+static LAST_FORK_TABLES: AtomicUsize = AtomicUsize::new(0);
+static LAST_FORK_BYTES: AtomicUsize = AtomicUsize::new(0);
+pub fn fork_snapshot() -> (usize, usize, usize) {
+    let data = DATA_FRAMES.load(Ordering::Relaxed);
+    (
+        data,
+        frame_count() - data,
+        EAGER_BYTES.load(Ordering::Relaxed),
+    )
+}
+pub fn fork_committed(before: (usize, usize, usize)) {
+    let after = fork_snapshot();
+    LAST_FORK_DATA.store(after.0 - before.0, Ordering::Relaxed);
+    LAST_FORK_TABLES.store(after.1 - before.1, Ordering::Relaxed);
+    LAST_FORK_BYTES.store(after.2 - before.2, Ordering::Relaxed);
+}
 #[global_allocator]
 static HEAP: LockedHeap<32> = LockedHeap::empty();
 #[repr(align(4096))]
 struct HeapSpace([u8; 8 * 1024 * 1024]);
+#[link_section = ".heap"]
 static mut HEAP_SPACE: HeapSpace = HeapSpace([0; 8 * 1024 * 1024]);
 static FRAMES: AtomicUsize = AtomicUsize::new(0);
 pub fn init() {
@@ -44,6 +72,10 @@ struct Frame {
 }
 impl Frame {
     fn new() -> Result<Self, ()> {
+        #[cfg(frame_audit)]
+        if crate::frame_audit::frame() {
+            return Err(());
+        }
         #[cfg(test_hooks)]
         if crate::test_hooks::frame() {
             return Err(());
@@ -61,7 +93,8 @@ impl Frame {
         if ptr.is_null() {
             return Err(());
         }
-        FRAMES.fetch_add(1, Ordering::Relaxed);
+        let count = FRAMES.fetch_add(1, Ordering::Relaxed) + 1;
+        PEAK_FRAMES.fetch_max(count, Ordering::Relaxed);
         Ok(Self {
             address: ptr as usize,
         })
@@ -78,41 +111,109 @@ impl Drop for Frame {
         FRAMES.fetch_sub(1, Ordering::Relaxed);
     }
 }
+// Single-hart reference count; metadata allocation is fallible and not a Frame failpoint.
+struct SharedInner {
+    refs: usize,
+    frame: Frame,
+}
+struct SharedFrame(core::ptr::NonNull<SharedInner>);
+impl SharedFrame {
+    fn new() -> Result<Self, ()> {
+        let frame = Frame::new()?;
+        // Test-only null result takes the same rollback branch as real alloc failure.
+        #[cfg(frame_audit)]
+        let fail = crate::frame_audit::metadata();
+        #[cfg(not(frame_audit))]
+        let fail = false;
+        let raw = if fail {
+            core::ptr::null_mut()
+        } else {
+            unsafe { alloc(Layout::new::<SharedInner>()) as *mut SharedInner }
+        };
+        let Some(ptr) = core::ptr::NonNull::new(raw) else {
+            return Err(());
+        };
+        unsafe {
+            raw.write(SharedInner { refs: 1, frame });
+        }
+        DATA_FRAMES.fetch_add(1, Ordering::Relaxed);
+        Ok(Self(ptr))
+    }
+    fn refs(&self) -> usize {
+        unsafe { self.0.as_ref().refs }
+    }
+}
+impl core::ops::Deref for SharedFrame {
+    type Target = Frame;
+    fn deref(&self) -> &Frame {
+        unsafe { &self.0.as_ref().frame }
+    }
+}
+impl Clone for SharedFrame {
+    fn clone(&self) -> Self {
+        unsafe {
+            (*self.0.as_ptr()).refs += 1;
+        }
+        Self(self.0)
+    }
+}
+impl Drop for SharedFrame {
+    fn drop(&mut self) {
+        unsafe {
+            let raw = self.0.as_ptr();
+            (*raw).refs -= 1;
+            if (*raw).refs == 0 {
+                core::ptr::drop_in_place(raw);
+                dealloc(raw as *mut u8, Layout::new::<SharedInner>());
+                DATA_FRAMES.fetch_sub(1, Ordering::Relaxed);
+            }
+        }
+    }
+}
 struct UserPage {
     va: usize,
-    frame: Frame,
+    frame: SharedFrame,
     flags: usize,
+    cow: bool,
 }
 pub struct Memory {
     root: usize,
     tables: Vec<Frame>,
     pages: Vec<UserPage>,
+    heap_base: usize,
+    program_break: usize,
+    heap_limit: usize,
+    cow_copies: usize,
+    lazy_pages: usize,
 }
 unsafe fn table(addr: usize) -> &'static mut [usize; 512] {
     &mut *(addr as *mut [usize; 512])
 }
 impl Memory {
-    pub fn new() -> Result<Self, ()> {
+    fn empty() -> Result<Self, ()> {
         let mut tables = Vec::new();
         tables.try_reserve(1).map_err(|_| ())?;
         let frame = Frame::new()?;
         let root = frame.address;
-        let mut memory = Self {
+        let memory = Self {
             root,
             tables: {
                 tables.push(frame);
                 tables
             },
             pages: Vec::new(),
+            heap_base: 0,
+            program_break: 0,
+            heap_limit: STACK_BOTTOM - PAGE,
+            cow_copies: 0,
+            lazy_pages: 0,
         };
-        // One aligned 1-GiB supervisor leaf includes all configured RAM; no U bit.
-        unsafe {
-            table(root)[2] = ((0x80000000usize >> 12) << 10) | 1 | R | W | X | 64 | 128;
-        }
-        for address in (0x10000000..0x10009000).step_by(PAGE) {
-            memory.map(address, address, R | W)?;
-        }
         Ok(memory)
+    }
+    pub fn new() -> Result<Self, ()> {
+        let mut mem = Self::empty()?;
+        kernel::user_transition(&mut mem)?;
+        Ok(mem)
     }
     fn map(&mut self, va: usize, pa: usize, flags: usize) -> Result<(), ()> {
         let mut address = self.root;
@@ -145,12 +246,13 @@ impl Memory {
     }
     fn add_page(&mut self, va: usize, flags: usize) -> Result<(), ()> {
         self.pages.try_reserve(1).map_err(|_| ())?;
-        let frame = Frame::new()?;
+        let frame = SharedFrame::new()?;
         self.map(va, frame.address, flags | U)?;
         self.pages.push(UserPage {
             va,
             frame,
             flags: flags | U,
+            cow: false,
         });
         Ok(())
     }
@@ -180,6 +282,17 @@ impl Memory {
                 &bytes[segment.file_offset..segment.file_offset + segment.file_size],
             );
         }
+        let highest = elf.segments().try_fold(0usize, |top, s| {
+            s.virtual_addr
+                .checked_add(s.memory_size)
+                .map(|end| top.max(end))
+                .ok_or(mini_abi::EINVAL)
+        })?;
+        mem.heap_base = highest.checked_add(PAGE - 1).ok_or(mini_abi::EINVAL)? & !(PAGE - 1);
+        if mem.heap_base > mem.heap_limit {
+            return Err(mini_abi::EINVAL);
+        }
+        mem.program_break = mem.heap_base;
         for va in (STACK_BOTTOM..USER_END).step_by(PAGE) {
             mem.add_page(va, R | W).map_err(|_| mini_abi::ENOMEM)?;
         }
@@ -203,32 +316,11 @@ impl Memory {
         unsafe {
             asm!("fence.i");
         }
+        mem.audit_user();
         Ok((mem, elf.entry(), sp, argv))
     }
     fn page(&self, va: usize) -> Option<&UserPage> {
         self.pages.iter().find(|p| p.va == va & !(PAGE - 1))
-    }
-    pub fn valid(&self, start: usize, len: usize, write: bool) -> bool {
-        let Some(end) = start.checked_add(len) else {
-            return false;
-        };
-        if end > USER_END {
-            return false;
-        }
-        if len == 0 {
-            return true;
-        }
-        let mut at = start;
-        while at < end {
-            let Some(page) = self.page(at) else {
-                return false;
-            };
-            if page.flags & U == 0 || page.flags & if write { W } else { R } == 0 {
-                return false;
-            }
-            at = core::cmp::min(end, (at & !(PAGE - 1)) + PAGE);
-        }
-        true
     }
     fn copy_to_mapped(&self, start: usize, bytes: &[u8]) {
         let mut offset = 0;
@@ -246,10 +338,9 @@ impl Memory {
             offset += count;
         }
     }
-    pub fn copy_in_into(&self, start: usize, bytes: &mut [u8]) -> Result<(), isize> {
-        if !self.valid(start, bytes.len(), false) {
-            return Err(mini_abi::EFAULT);
-        }
+    pub fn copy_in_into(&mut self, start: usize, bytes: &mut [u8]) -> Result<(), isize> {
+        self.prepare(start, bytes.len(), false)
+            .map_err(AccessError::errno)?;
         let mut offset = 0;
         while offset < bytes.len() {
             let at = start + offset;
@@ -266,7 +357,7 @@ impl Memory {
         }
         Ok(())
     }
-    pub fn copy_in(&self, start: usize, len: usize) -> Result<Vec<u8>, isize> {
+    pub fn copy_in(&mut self, start: usize, len: usize) -> Result<Vec<u8>, isize> {
         if !self.valid(start, len, false) {
             return Err(mini_abi::EFAULT);
         }
@@ -280,15 +371,17 @@ impl Memory {
         self.copy_in_into(start, &mut bytes)?;
         Ok(bytes)
     }
-    pub fn copy_out(&self, start: usize, bytes: &[u8]) -> Result<(), ()> {
-        if !self.valid(start, bytes.len(), true) {
-            return Err(());
-        }
+    pub fn copy_out(&mut self, start: usize, bytes: &[u8]) -> Result<(), isize> {
+        self.prepare(start, bytes.len(), true)
+            .map_err(AccessError::errno)?;
         self.copy_to_mapped(start, bytes);
         Ok(())
     }
     pub fn clone_eager(&self) -> Result<Self, ()> {
         let mut child = Self::new()?;
+        child.heap_base = self.heap_base;
+        child.program_break = self.program_break;
+        child.heap_limit = self.heap_limit;
         child
             .pages
             .try_reserve_exact(self.pages.len())
@@ -296,6 +389,7 @@ impl Memory {
         for page in &self.pages {
             child.add_page(page.va, page.flags & !U)?;
             let dest = child.page(page.va).unwrap();
+            EAGER_BYTES.fetch_add(PAGE, Ordering::Relaxed);
             unsafe {
                 core::ptr::copy_nonoverlapping(
                     page.frame.address as *const u8,
@@ -307,13 +401,11 @@ impl Memory {
         unsafe {
             asm!("fence.i");
         }
+        child.audit_user();
         Ok(child)
     }
     pub fn activate(&self) {
-        unsafe {
-            asm!("csrw satp, {}",in(reg)(8usize<<60)|(self.root>>12));
-            asm!("sfence.vma");
-        }
+        kernel::select(self);
     }
     pub fn map_data_page(&mut self, va: usize) -> Result<(), ()> {
         if va % PAGE != 0 || !(0x10000..STACK_BOTTOM).contains(&va) {
@@ -353,6 +445,10 @@ pub fn self_test() {
     crate::println!("[mm] recovered frames={}", frame_count());
 }
 pub fn bare() {
+    assert!(
+        !crate::task::paged(),
+        "Bare is restricted to legacy nonpaged lessons"
+    );
     unsafe {
         asm!("csrw satp, zero", "sfence.vma");
     }

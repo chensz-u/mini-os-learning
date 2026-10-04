@@ -25,6 +25,36 @@ pub const ECHILD: isize = -10;
 pub const READDIR: usize = 1001;
 pub const TASKINFO: usize = 1002;
 pub const MEMINFO: usize = 1003;
+pub const BRK: usize = 214;
+pub const VMSTAT: usize = 1005;
+/// V1 MiniOS-only VM statistics; MemoryInfo ABI remains unchanged.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct VmInfo {
+    pub version: usize,
+    pub global_frames: usize,
+    pub global_data_frames: usize,
+    pub global_table_frames: usize,
+    pub resident_pages: usize,
+    pub heap_base: usize,
+    pub brk: usize,
+    pub heap_limit: usize,
+    pub heap_reserved_pages: usize,
+    pub heap_resident_pages: usize,
+    pub shared_pages: usize,
+    pub cow_pages: usize,
+    pub cow_copies: usize,
+    pub cow_reuses: usize,
+    pub lazy_allocations: usize,
+    pub eager_bytes: usize,
+    pub last_fork_data: usize,
+    pub last_fork_tables: usize,
+    pub last_fork_bytes: usize,
+    pub peak_frames: usize,
+    pub fork_mode: usize,
+    pub process_cow_copies: usize,
+    pub process_lazy: usize,
+}
 pub const TASK_READY: usize = 1;
 pub const TASK_RUNNING: usize = 2;
 pub const TASK_ZOMBIE: usize = 3;

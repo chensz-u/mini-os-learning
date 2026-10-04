@@ -1,9 +1,12 @@
-.section .text
-.align 4
+# Identity-mapped at the same VA in both trees, U=0; no high-alias relocations.
+# Context: 32 integers, sstatus, sepc (272 bytes).
+# Transition extras: kernel/user satp, kernel sp, Rust handler, kernel stvec, gp/tp.
+.section .trampoline,"ax"
+.balign 16
 .globl user_trap
 user_trap:
     csrrw sp, sscratch, sp
-    addi sp, sp, -272
+    sd zero, 0(sp)
     sd ra, 8(sp)
     sd gp, 24(sp)
     sd tp, 32(sp)
@@ -40,24 +43,47 @@ user_trap:
     sd t0, 256(sp)
     csrr t0, sepc
     sd t0, 264(sp)
-    la t0, kernel_trap
+    ld t0, 272(sp)
+    # No Rust or ordinary kernel access before the kernel satp + sfence.
+    csrw satp, t0
+    sfence.vma
+    ld t0, 304(sp)
     csrw stvec, t0
     mv a0, sp
-    call trap_handler
-    mv sp, a0
-    j restore_context
+    ld t0, 296(sp)
+    ld gp, 312(sp)
+    ld tp, 320(sp)
+    ld sp, 288(sp)
+    jalr ra, 0(t0)
 .globl enter_user
 enter_user:
-    mv sp, a0
-restore_context:
-    la t0, boot_stack_top
-    csrw sscratch, t0
+    # Task.ctx belongs to the task; stage its values before switching away.
+    la t0, transition
+    mv t1, a0
+    mv t2, t0
+    li t3, 34
+1:  ld t4, 0(t1)
+    sd t4, 0(t2)
+    addi t1, t1, 8
+    addi t2, t2, 8
+    addi t3, t3, -1
+    bnez t3, 1b
+    mv sp, t0
+    csrw sscratch, sp
     la t0, user_trap
     csrw stvec, t0
     ld t0, 256(sp)
+    li t1, 0x40102
+    not t1, t1
+    and t0, t0, t1
+    ori t0, t0, 32
     csrw sstatus, t0
     ld t0, 264(sp)
     csrw sepc, t0
+    ld t0, 280(sp)
+    # Last page-table switch: only the two transition pages remain accessible.
+    csrw satp, t0
+    sfence.vma
     ld ra, 8(sp)
     ld gp, 24(sp)
     ld tp, 32(sp)
@@ -90,10 +116,37 @@ restore_context:
     ld t6, 248(sp)
     ld sp, 16(sp)
     sret
-.align 4
+.section .transition,"aw"
+.balign 4096
+.globl transition
+transition:
+    .zero 328
+.section .text
+.balign 16
 .globl kernel_trap
 kernel_trap:
+    # Fatal S-mode trap: never use a possibly overflowing fault stack.
+    la sp, emergency_top
     csrr a0, scause
     csrr a1, sepc
     csrr a2, stval
+    csrr a3, sstatus
+    csrr a4, satp
+    la t0, kernel_double_fault
+    csrw stvec, t0
     tail kernel_fault
+kernel_double_fault:
+    li a0, 33
+    li a7, 1
+    ecall
+    li a7, 8
+    ecall
+2:  wfi
+    j 2b
+.section .emergency,"aw",@nobits
+.balign 4096
+.globl emergency_bottom
+emergency_bottom:
+    .space 16384
+.globl emergency_top
+emergency_top:
