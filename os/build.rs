@@ -7,15 +7,33 @@ fn main() {
     );
     println!("cargo:rerun-if-changed=linker.ld");
     println!("cargo:rerun-if-env-changed=MINI_OS_CASE");
+    println!("cargo:rerun-if-env-changed=FORK_MODE");
+    let mode = env::var("FORK_MODE").unwrap_or_else(|_| "cow".into());
+    assert!(matches!(mode.as_str(), "cow" | "eager"));
     println!("cargo:rerun-if-changed=../build/apps.rs");
     let case = env::var("MINI_OS_CASE").unwrap_or_else(|_| "T01".into());
     println!("cargo:rustc-check-cfg=cfg(test_hooks)");
+    println!("cargo:rustc-check-cfg=cfg(frame_audit)");
+    println!("cargo:rustc-check-cfg=cfg(switch_probe)");
+    if matches!(case.as_str(), "T28" | "T29") {
+        println!("cargo:rustc-cfg=switch_probe");
+    }
+    println!("cargo:rustc-check-cfg=cfg(protection_probe)");
+    if matches!(case.as_str(), "T24" | "T25" | "T26" | "T27") {
+        println!("cargo:rustc-cfg=protection_probe");
+    }
+    if matches!(case.as_str(), "T19" | "T21") {
+        println!("cargo:rustc-cfg=frame_audit");
+    }
     if matches!(case.as_str(), "T16" | "T17") {
         println!("cargo:rustc-cfg=test_hooks");
     }
     fs::write(
         PathBuf::from(env::var("OUT_DIR").unwrap()).join("config.rs"),
-        format!("pub const CASE: &str = {case:?};\n"),
+        format!(
+            "pub const CASE: &str = {case:?};\npub const FORK_EAGER: bool = {};\n",
+            mode == "eager"
+        ),
     )
     .unwrap();
     let apps = root.join("../build/apps.rs");

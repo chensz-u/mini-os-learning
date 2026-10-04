@@ -3,8 +3,12 @@
 extern crate alloc;
 use core::arch::global_asm;
 mod console;
+#[cfg(frame_audit)]
+mod frame_audit;
 mod fs;
 mod mm;
+#[cfg(protection_probe)]
+mod protection_probe;
 mod sbi;
 mod syscall;
 mod task;
@@ -14,6 +18,7 @@ mod trap;
 include!(concat!(env!("OUT_DIR"), "/config.rs"));
 global_asm!(include_str!("entry.S"));
 global_asm!(include_str!("trap.S"));
+global_asm!(include_str!("legacy_trap.S"));
 
 static mut ZERO_PROBE: usize = 0;
 static mut DATA_PROBE: usize = 0x1234;
@@ -54,7 +59,26 @@ pub extern "C" fn rust_main() -> ! {
     }
     if CASE != "T01" {
         mm::init();
-        if matches!(CASE, "T11" | "T12" | "T13" | "T15" | "T16" | "shell") {
+        if task::paged() || cfg!(protection_probe) {
+            mm::kernel::init();
+        }
+        #[cfg(protection_probe)]
+        protection_probe::run();
+        if matches!(
+            CASE,
+            "T11"
+                | "T12"
+                | "T13"
+                | "T15"
+                | "T16"
+                | "T18"
+                | "T19"
+                | "T20"
+                | "T21"
+                | "T22"
+                | "T29"
+                | "shell"
+        ) {
             assert!(fs::init(), "missing or incompatible teaching disk");
             println!("[fs] mounted image files={}", fs::root().ls().len());
         }

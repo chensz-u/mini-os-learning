@@ -248,6 +248,9 @@ pub fn open(name: &str, flags: usize) -> Result<OpenFile, isize> {
 }
 
 impl OpenFile {
+    pub fn readable(&self) -> bool {
+        self.readable
+    }
     pub fn read(&mut self, bytes: &mut [u8]) -> Result<usize, isize> {
         if !self.readable {
             return Err(mini_abi::EBADF);

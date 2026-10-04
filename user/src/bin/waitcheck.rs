@@ -133,6 +133,47 @@ pub extern "C" fn main(_: usize, _: usize) -> i32 {
     // Test-only timer event parks the sole remaining task to exercise real idle.
     assert_eq!(syscall(CONTROL, [4, 0, 0]), 0);
     println!("USER wait all-waiting idle-resumed=ok");
+    // A user fault must follow the same wake/reap path as an explicit exit.
+    // More rounds than task slots also check that faulted children are reusable.
+    for _ in 0..16 {
+        let parent = getpid() as usize;
+        let child = fork();
+        assert!(child >= 0);
+        if child == 0 {
+            let mut waiting = false;
+            for _ in 0..64 {
+                let mut entries = [TaskInfo::default(); 8];
+                let count = syscall(TASKINFO, [0, entries.as_mut_ptr() as usize, 8]);
+                assert!(count > 0);
+                if entries[..count as usize]
+                    .iter()
+                    .any(|entry| entry.pid == parent && entry.state == TASK_WAITING)
+                {
+                    waiting = true;
+                    break;
+                }
+                yield_now();
+            }
+            assert!(waiting, "parent did not enter Waiting within 64 polls");
+            unsafe {
+                core::arch::asm!("unimp", options(noreturn));
+            }
+        }
+        status = 123;
+        assert_eq!(wait(child as usize, &mut status), child);
+        assert_eq!(status, -11);
+        assert_eq!(wait(child as usize, &mut status), ECHILD);
+        let mut resources = MemoryInfo::default();
+        assert_eq!(
+            syscall(MEMINFO, [&mut resources as *mut _ as usize, 0, 0]),
+            0
+        );
+        assert_eq!(resources.frames, baseline.frames);
+        assert_eq!(resources.used, baseline.used);
+        let mut entries = [TaskInfo::default(); 8];
+        assert_eq!(syscall(TASKINFO, [0, entries.as_mut_ptr() as usize, 8]), 1);
+    }
+    println!("USER wait fault-exit rounds=16 status=-11 slots=reused resources=restored");
     let mut final_info = MemoryInfo::default();
     assert_eq!(
         syscall(MEMINFO, [&mut final_info as *mut _ as usize, 0, 0]),

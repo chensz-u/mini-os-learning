@@ -17,6 +17,9 @@ io-error-test:
 host-test:
 	cargo test --locked -p learning-core -p fs-pack
 	$(PYTHON) scripts/test_harness.py
+	$(PYTHON) scripts/test_frame_rollback.py
+	$(PYTHON) scripts/test_vm_acceptance.py
+	$(PYTHON) scripts/test_kernel_acceptance.py
 	$(PYTHON) scripts/test_fs_update.py
 	$(PYTHON) scripts/test_build_outputs.py
 debug: build

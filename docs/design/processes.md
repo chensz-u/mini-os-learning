@@ -21,7 +21,7 @@ stateDiagram-v2
 
 exit 立即 `take` 掉 Memory，保留 PID/parent/exit 等结果；wait 成功后才清表。父退出时子进程 parent 置 0、orphan 置 true；已退出孤儿立即清表，仍活跃的孤儿在自身 exit 时自动回收，不由初始任务收养，避免将子误设成自己的父。Waiting 父仍属于活进程，子退出时不能把它误判为已死。已在等待自己子进程的孤儿保留等待条件，后续收取结果后再退出并自动回收。P01 检查原来的孤儿路径，T17 补充等待中的孤儿与后代退出。这是小型前台工作负载的策略，不是完整 Unix init 或信号管理。
 
-单个静态内核启动栈承接当前 trap。新 wait 把 PID 与状态地址存入 `Task.waiting`，在 trap 返回边界切换用户 Context，不挂起每个任务的内核调用帧。调度器选任务前扫描等待项，结果就绪后写保存现场的 a0 并改为 Ready；没有 Ready 但仍有 Waiting 时进入 Bare/SIE=0 的 WFI 空闲循环，检查计时器 pending 后重扫。输入仍由返回错误、用户重试/yield 实现。多核、内核抢占或在任意内核函数中睡眠需要另行设计栈与同步，详见[阻塞等待设计](wait-blocking.md)。
+单个静态内核栈承接当前 trap；新版先在全局过渡页保存现场，切入独立内核 Sv39 后调用 Rust。wait 把 PID 与状态地址存入 `Task.waiting`，在 trap 返回边界切换用户 Context，不挂起每个任务的内核调用帧。调度器选任务前扫描等待项，结果就绪后写保存现场的 a0 并改为 Ready；没有 Ready 但仍有 Waiting 时在内核 Sv39/SIE=0 下 WFI，检查计时器 pending 后重扫。最终用户页表切换在汇编返回路径完成，见[地址空间设计](kernel-address-space.md)。输入仍轮询。多核、内核抢占或任意内核中途睡眠需要另行设计栈与同步；[阻塞等待设计](wait-blocking.md)保留该机制原始实现背景。
 
 ## 关键接口语义
 
