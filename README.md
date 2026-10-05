@@ -62,7 +62,7 @@ M1 为 `v0.1.0` / `lesson-00`—`lesson-07`；M2 为 `v0.2.0` / `lesson-08`—`l
 | `make run` | 默认用户 shell，保留已有手动映像 |
 | `make host-test` | 纯逻辑、文件/更新、运行器与构建产物回归 |
 | `make fmt`、`make docs` | 本项目格式、22 章/18 实验、本地链接及标签 |
-| `make test` | T01—T29 与 P01 共 30 个 QEMU 场景；各轮实际结果见验证记录 |
+| `make test` | T01—T35 与 P01 共 36 个 QEMU 场景；各轮实际结果见验证记录 |
 | `make upgrade-test` | 用独立 v0.3 磁盘实测升级程序、保留用户文件和重启读取 |
 | `make test CASE=T08` | 受控页耗尽恢复、同 VA 隔离 |
 | `make test CASE=T09` | 合法/非法跨页、保护异常和后续任务 |
@@ -74,6 +74,11 @@ M1 为 `v0.1.0` / `lesson-00`—`lesson-07`；M2 为 `v0.2.0` / `lesson-08`—`l
 | `make test CASE=T15`、`CASE=T16` | 固定种子文件模型、测试专用分配失败恢复 |
 | `make test CASE=T17` | 阻塞等待、唤醒、等待孤儿及 idle 测试事件 |
 | `make test CASE=T18` | 专用临时盘上的跨进程 fd 生命周期；默认8轮，`MINI_OS_FD_ROUNDS=1` 可 smoke，run/debug入口拒绝此场景 |
+| `make test CASE=T30` | 统一 fd、dup2、共享文件偏移和标准 fd 重定向 |
+| `make test CASE=T31` | 两个写者、真实空/满阻塞与 96 KiB 二进制 FIFO 校验 |
+| `make test CASE=T32` | 端点 EOF/EPIPE、exec/fault 生命周期及 100 轮逐轮资源回收 |
+| `make test CASE=T33` | fd/管道池耗尽、跨页写回撤销、COW、失败注入与启动门回收 |
+| `make test CASE=T34` | Shell 管道、重定向、argv 保真及同一专用盘重启持久性 |
 | `python3 scripts/check_lab18.py` | 固定本地基线的 L18 GREEN/RED/GREEN 与源码恢复 |
 | `make io-error-test` | 临时只读磁盘实际写错，预期观察 kernel panic；不代表错误恢复 |
 | `make fs-image` | 单独创建 fs.img；已有映像拒绝 |
@@ -95,3 +100,22 @@ T19：`make test CASE=T19` 在独立测试盘上实测两种地址空间的 fork
 普通fork默认COW；正常Shell新增`cowdemo`、`heapdemo`、`vmstat`。用户可调用MiniOS自定义`brk/sbrk`，堆首次访问清零物化；内核缓冲区同样处理COW和lazy。旧MEMINFO ABI不变。设计、ABI及限制见[内存设计](docs/design/cow-lazy-heap.md)。
 
 `make test CASE=T20`验证功能，T21验证任务/操作窗口内Frame失败与回滚，T22验证8轮生命周期组合，T23为独立启动的复制/物理页对比。T16/T19保留明确eager分配矩阵，其余默认cow。`FORK_MODE=eager make build CASE=shell`仅用于对照，默认构建无需设置变量。测试磁盘场景T20—T22必须走test入口，不使用run/debug的手动镜像。
+
+## v0.5 本地管道与重定向
+
+累计管道与 Shell 改进的实际验收见[收尾记录](docs/iterations/2026-10-04-pipe-shell-followup.md)。正常 Shell 不输出逐次 timer/pipe 跟踪，以免打断命令回显；课程和测试构建保留观察证据。最新[诊断边界记录](docs/iterations/2026-10-05-shell-log-boundary.md)包含原始假失败、十次正常 Shell 重复启动及 T07/T17/T29 定向验证，未将定向验证表述为完整场景重跑。
+
+正常 Shell 支持 `|`、首阶段 `<`、末阶段 `>`/`>>`，最多 4 个阶段。以下命令在 `mini-os>` 用户提示符下逐行执行：
+
+```text
+writefile note.txt abcXYZ
+cat < note.txt | upper
+cat note.txt | upper | wc > result.txt
+cat result.txt
+writefile append.txt A
+cat note.txt >> append.txt
+cat append.txt
+shutdown
+```
+
+`T34` 会在独立测试盘上自动执行完整工作负载、正常关闭并用同一映像再次启动，检查 `result.txt`、追加文件和语法拒绝前的原文件内容。`make test CASE=T30` 至 `T34` 都使用测试运行器创建的专用映像；`make run` 仍使用现有手动映像。fd/管道对象、阻塞边界和限制见[管道与 Shell 设计](docs/design/pipe-and-shell.md)及[系统调用 ABI](docs/design/syscalls.md)。

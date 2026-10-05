@@ -54,11 +54,11 @@ def main():
         session(old, image, "upgrade-old",
                 "writefile upgrade.txt retained-v03-data\nwritefile note.txt keep-my-note\n"
                 "cat upgrade.txt\nshutdown\n",
-                ["[cat] retained-v03-data", "RESULT shell session-complete"])
+                ["[cat] retained-v03-data\n[task] cat exit=0", "RESULT shell session-complete"])
         before = digest(image)
         session(ROOT, image, "upgrade-before",
                 "ls\ncat upgrade.txt\nshutdown\n",
-                ["[shell] exec failed=-2", "[cat] retained-v03-data"])
+                ["[shell] exec failed=-2", "[cat] retained-v03-data\n[task] cat exit=0"])
         if digest(image) != before:
             raise AssertionError("new kernel changed the old disk during read-only use")
         # All sessions have exited: use the same locking wrapper as make fs-update.
@@ -68,7 +68,7 @@ def main():
                 'ls\nps\nfree\ncat upgrade.txt\nwritefile quoted.txt "中文 空格"\n'
                 "cat quoted.txt\ncat note.txt\nfscheck\nhistory\nshutdown\n",
                 ["\nls ", "PID PPID STATE NAME", "heap total=",
-                 "[cat] retained-v03-data", "[cat] 中文 空格", "[cat] keep-my-note",
+                 "retained-v03-data[task] cat exit=0", "中文 空格[task] cat exit=0", "keep-my-note[task] cat exit=0",
                  "USER zero-read badfd=-9",
                  '\n1 ls\n2 ps\n3 free\n4 cat upgrade.txt\n'
                  '5 writefile quoted.txt "中文 空格"\n6 cat quoted.txt\n'
@@ -78,13 +78,13 @@ def main():
         # Its embedded old shell execs the NEW disk lifecycle/exec_child ELF.
         session(old, image, "upgrade-new-app-old-kernel",
                 "lifecycle\ncat upgrade.txt\nshutdown\n",
-                ["USER parent status=23 rounds=6", "[cat] retained-v03-data",
+                ["USER parent status=23 rounds=6", "retained-v03-data[task] cat exit=0",
                  "RESULT shell session-complete"])
         if digest(image) != updated:
             raise AssertionError("new-app/old-kernel compatibility changed user data")
         session(ROOT, image, "upgrade-restart",
                 "cat upgrade.txt\ncat quoted.txt\ncat note.txt\nshutdown\n",
-                ["[cat] retained-v03-data", "[cat] 中文 空格", "[cat] keep-my-note"])
+                ["retained-v03-data[task] cat exit=0", "中文 空格[task] cat exit=0", "keep-my-note[task] cat exit=0"])
         if digest(image) != updated:
             raise AssertionError("read-only restart changed the upgraded disk")
         session(ROOT, image, "upgrade-empty-note",

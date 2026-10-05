@@ -37,7 +37,7 @@ git worktree add --detach ../mini-os-M1 v0.1.0
 
 以上章节最低工具依赖统一为[环境说明](environment.md)中的 M1 组合；第 01 章的 C 例子还使用 `build-essential` 提供的 `cc`。M1 教材按概念拆章，基础与启动源码在同一个里程碑快照中对照阅读，标签不代表八套不同内核。
 
-各章包含动手入口与口述解释。展示阶段成果使用 [M1 演示](demos/m1-boot.md)、[M2 演示](demos/m2-tasks.md)和 [M3 演示](demos/m3-shell-and-files.md)，机制查[内存](design/memory.md)、[进程](design/processes.md)、[文件](design/files.md)与[syscall 表](design/syscalls.md)，环境问题查[环境说明](environment.md)和[故障排查](troubleshooting.md)。
+各章包含动手入口与口述解释。当前 v0.5 对用户 Shell 增加有界匿名管道和文件重定向；复现见 [README 的管道演示](../README.md#v05-本地管道与重定向)，对象所有权和阻塞设计见[管道与 Shell 设计](design/pipe-and-shell.md)。展示阶段成果使用 [M1 演示](demos/m1-boot.md)、[M2 演示](demos/m2-tasks.md)和 [M3 演示](demos/m3-shell-and-files.md)，机制查[内存](design/memory.md)、[进程](design/processes.md)、[文件](design/files.md)与[syscall 表](design/syscalls.md)，环境问题查[环境说明](environment.md)和[故障排查](troubleshooting.md)。
 
 ## 实验路线
 

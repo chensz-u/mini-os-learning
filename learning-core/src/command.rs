@@ -7,21 +7,19 @@ pub enum CommandError {
     TrailingEscape,
     EmbeddedNul,
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Command {
     bytes: [u8; 255],
     ranges: [(usize, usize); 16],
     len: usize,
+    used: usize,
 }
 impl Command {
     pub fn parse(input: &str) -> Result<Self, CommandError> {
         if input.len() > 255 {
             return Err(CommandError::InputTooLong);
         }
-        let mut result = Self {
-            bytes: [0; 255],
-            ranges: [(0, 0); 16],
-            len: 0,
-        };
+        let mut result = Self::empty();
         let (mut out, mut start, mut active, mut quote, mut escape) = (0, 0, false, 0u8, false);
         for byte in input.bytes() {
             if byte == 0 {
@@ -87,6 +85,32 @@ impl Command {
         }
         self.ranges[self.len] = (start, end);
         self.len += 1;
+        self.used = end;
+        Ok(())
+    }
+    pub(crate) const fn empty() -> Self {
+        Self {
+            bytes: [0; 255],
+            ranges: [(0, 0); 16],
+            len: 0,
+            used: 0,
+        }
+    }
+    pub(crate) fn push_word(&mut self, word: &[u8]) -> Result<(), CommandError> {
+        if self.len == 16 {
+            return Err(CommandError::TooManyArgs);
+        }
+        let end = self
+            .used
+            .checked_add(word.len())
+            .ok_or(CommandError::InputTooLong)?;
+        if end > self.bytes.len() {
+            return Err(CommandError::InputTooLong);
+        }
+        self.bytes[self.used..end].copy_from_slice(word);
+        self.ranges[self.len] = (self.used, end);
+        self.len += 1;
+        self.used = end;
         Ok(())
     }
     pub fn len(&self) -> usize {

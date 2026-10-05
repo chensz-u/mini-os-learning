@@ -70,4 +70,25 @@ T12 使用独立测试映像，依次覆盖空行、有效/错误参数、文件
 
 讲给老师：“shell 是普通用户进程，它组合 read、fork、exec、wait；内核提供机制，sum 是从磁盘加载的用户程序。错误子程序结束并被回收，父 shell 继续等待下一行。”
 
+## v0.5：管道和文件重定向
+
+M3 的命令语法与输出仍描述 `lesson-20` 历史快照。当前 v0.5 Shell 在完整解析语法后才打开重定向文件、创建匿名管道并 fork 阶段。每条命令最多 255 字节、每阶段最多 16 个参数、最多 4 阶段；支持未引用的 `|`、首阶段 `<`、末阶段 `>`/`>>`。引号内或转义的操作符作为普通参数。内置 `help`、`history`、`shutdown` 只能独立执行；`;`、`&&`、`||` 和后台 `&` 不支持。
+
+在 `mini-os>` 逐行输入下面的例子。`cat` 输出裸字节，所以文件内容后面紧接 Shell 的任务退出记录是正常现象；`wc` 的字节数基于输入字节，不按 UTF-8 字符计数。
+
+```text
+writefile note.txt abcXYZ
+cat < note.txt | upper
+cat note.txt | upper | wc > result.txt
+cat result.txt
+writefile append.txt A
+cat note.txt >> append.txt
+cat append.txt
+shutdown
+```
+
+预期管道输出 `ABCXYZ`；`result.txt` 内容为 `bytes=6 lines=0`；追加文件内容为 `AabcXYZ`。`upper` 只转换 ASCII 小写，二进制数据的 NUL、0xff 和换行都保持为字节。Shell 用新增 `EXECV` 参数向量启动各阶段，空参数、空格、UTF-8 和字面操作符不会经过重新拼接。
+
+重复执行 `make test CASE=T34` 会创建独立测试映像，自动完成命令、关闭和同一映像第二次启动，验证重启后结果仍在。完整的 fd 引用、管道阻塞与验收边界见[管道与 Shell 设计](../design/pipe-and-shell.md)和[本轮迭代记录](../iterations/2026-10-04-pipe-and-shell.md)。
+
 [上一章](19-files-and-descriptors.md) · [下一章](21-reproduce-and-debug.md) · [M3 演示](../demos/m3-shell-and-files.md) · [返回索引](../index.md)

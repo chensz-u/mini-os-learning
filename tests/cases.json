@@ -168,7 +168,7 @@
       {
         "stdin": "cat persistent.txt\nshutdown\n",
         "required": [
-          "[cat] persisted-2026"
+          "persisted-2026[task] cat exit=0"
         ]
       }
     ]
@@ -199,7 +199,7 @@
       "usage: sum",
       "cat: open failed=-2",
       "[writefile] note.txt bytes=5",
-      "[cat] hello",
+      "hello[task] cat exit=0",
       "USER fscheck missing=-2 badfd=-9 pointer=-14 mode=-9",
       "USER zero-read badfd=-9 closed=-9 mode=-9 stdin=0 file=0 offset=ok bounds=-22 buffer=-14",
       "[shell] exec failed=-22",
@@ -207,7 +207,7 @@
       "[fault] fault cause=2",
       "[shell] line too long",
       "RESULT T12 session-complete",
-      "[cat] hello quoted world",
+      "hello quoted world[task] cat exit=0",
       "USER capacity tasks=8 fork=-11 reaped=6 reuse=ok fds=13 exhausted=-24 reuse=ok console=-22",
       "USER info buffers=-14 bounds=-22 directory=ok tasks=ok memory=ok console=-22",
       "PID PPID STATE NAME",
@@ -215,14 +215,14 @@
       "max_tasks=8",
       "[shell] exec failed=-22 (EINVAL)",
       "[shell] exec failed=-2 (ENOENT)",
-      "[cat] \u4f60\u597d world",
+      "\u4f60\u597d world[task] cat exit=0",
       "[writefile] empty.txt bytes=0",
-      "[cat] \u4f60\u4e16\u754c",
+      "\u4f60\u4e16\u754c[task] cat exit=0",
       "\n14 writefile empty.txt ''\n15 writefile edited.txt \"\u4f60\u4e16\u754c\"\n16 cat edited.txt\n17 fscheck\n18 capacity\n19 ls\n20 ps\n21 free\n"
     ],
     "ordered": [
       "mini-os> help",
-      "help hello sum <a> <b> cat <file> writefile <file> <text> fault fscheck shutdown",
+      "help history shutdown; ls ps free; cat [file] | upper | wc; < input, > truncate, >> append",
       "USER hello sum=30",
       "[fault] fault",
       "USER hello sum=30",
@@ -519,5 +519,59 @@
       "[fault]"
     ],
     "timeout": 30
+  },
+  "T30": {
+    "required": ["RESULT T30 complete"],
+    "forbidden": ["USER PANIC", "KERNEL PANIC", "[kfault]"],
+    "timeout": 30
+  },
+  "T31": {
+    "required": ["RESULT T31 complete"],
+    "forbidden": ["USER PANIC", "KERNEL PANIC", "[kfault]"],
+    "timeout": 90
+  },
+  "T32": {
+    "required": ["RESULT T32 complete"],
+    "forbidden": ["USER PANIC", "KERNEL PANIC", "[kfault]"],
+    "timeout": 300
+  },
+  "T33": {
+    "required": ["RESULT T33 complete"],
+    "forbidden": ["USER PANIC", "KERNEL PANIC", "[kfault]"],
+    "timeout": 90
+  },
+  "T34": {
+  "required": [
+    "[shell] user mode ready",
+    "RESULT T34 session-complete"
+  ],
+  "forbidden": [
+    "USER PANIC",
+    "KERNEL PANIC",
+    "[kfault]"
+  ],
+  "timeout": 90,
+  "boots": [
+    {
+      "phase": "write-and-shell",
+      "stdin": "argvcheck alpha beta\nargvcheck 'a | b > c' '' '你好' 'x\\y'\nwritefile review-big0.txt 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'\ncat review-big0.txt | cat > review-big1.txt\ncat review-big0.txt | cat >> review-big1.txt\ncat review-big1.txt | cat > review-big2.txt\ncat review-big1.txt | cat >> review-big2.txt\ncat review-big2.txt | cat > review-big3.txt\ncat review-big2.txt | cat >> review-big3.txt\ncat review-big3.txt | cat > review-big4.txt\ncat review-big3.txt | cat >> review-big4.txt\ncat review-big4.txt | cat > review-big5.txt\ncat review-big4.txt | cat >> review-big5.txt\ncat review-big5.txt | cat > review-big6.txt\ncat review-big5.txt | cat >> review-big6.txt\ncat review-big6.txt | cat > review-big7.txt\ncat review-big6.txt | cat >> review-big7.txt\ncat review-big7.txt | cat > review-big8.txt\ncat review-big7.txt | cat >> review-big8.txt\ncat review-big8.txt | cat > review-big9.txt\ncat review-big8.txt | cat >> review-big9.txt\ncat review-big9.txt | wc > review-count.txt\ncat review-count.txt\ncat review-big9.txt | wc | definitely-missing\nwritefile source.txt abcXYZ\nwritefile keep.txt original\ncat<source.txt|upper|wc>count.txt\ncat source.txt>copy.txt\nwritefile append.txt A\ncat source.txt>>append.txt\nwritefile weird.txt 'a|b > c'\nwritefile utf8.txt '你好'\nwritefile empty.txt ''\ncat count.txt\ncat copy.txt\ncat append.txt\ncat weird.txt\ncat utf8.txt\ncat<source.txt|wc>keep.txt|upper\ndefinitely-missing\ncat missing.txt\nsum nope 1\nhelp\nshutdown\n",
+      "required": [
+        "[shell] syntax error: OutputNotLast",
+        "[shell] exec failed=-2 (ENOENT)",
+        "cat: open failed=-2",
+        "sum: invalid integer"
+      ]
+    },
+    {
+      "phase": "read-after-restart",
+      "stdin": "cat count.txt\ncat review-count.txt\ncat append.txt\ncat keep.txt\nshutdown\n",
+      "required": []
+    }
+  ]
+},
+  "T35": {
+    "required": ["RESULT T35 complete"],
+    "forbidden": ["USER PANIC", "KERNEL PANIC", "[kfault]"],
+    "timeout": 120
   }
 }

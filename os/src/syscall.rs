@@ -1,4 +1,8 @@
-use crate::task::{CURRENT, TASKS};
+use crate::{
+    fd::Entry,
+    pipe::Direction,
+    task::{CURRENT, TASKS},
+};
 use mini_abi::*;
 pub unsafe fn dispatch(id: usize, args: [usize; 3]) -> isize {
     #[cfg(frame_audit)]
@@ -16,69 +20,77 @@ unsafe fn dispatch_inner(id: usize, args: [usize; 3]) -> isize {
             if args[2] > 65536 {
                 return EINVAL;
             }
-            if args[0] >= 3 {
-                let Some(file) = TASKS[CURRENT]
-                    .files
-                    .get(args[0])
-                    .and_then(|f| f.as_ref())
-                    .cloned()
-                else {
-                    return EBADF;
-                };
-                let Some(mem) = TASKS[CURRENT].memory.as_mut() else {
-                    return ENOSYS;
-                };
-                if !mem.valid(args[1], args[2], false) {
-                    return EFAULT;
-                }
-                let bytes = match mem.copy_in(args[1], args[2]) {
-                    Ok(b) => b,
-                    Err(e) => return e,
-                };
-                return match file.lock().write(&bytes) {
-                    Ok(n) => n as isize,
-                    Err(error) => error,
-                };
-            }
-            if args[0] != 1 && args[0] != 2 {
+            let Some(entry) = TASKS[CURRENT].files.get(args[0]).and_then(Clone::clone) else {
                 return EBADF;
-            }
-            let task = &mut TASKS[CURRENT];
-            if let Some(mem) = task.memory.as_mut() {
-                if !mem.valid(args[1], args[2], false) {
-                    return EFAULT;
-                }
-                if let Err(e) = mem.prepare(args[1], args[2], false) {
-                    return e.errno();
-                }
-                let mut at = 0;
-                let mut bytes = [0u8; 512];
-                while at < args[2] {
-                    let count = core::cmp::min(512, args[2] - at);
-                    if let Err(e) = mem.copy_in_into(args[1] + at, &mut bytes[..count]) {
-                        return e;
+            };
+            match entry {
+                Entry::ConsoleOut | Entry::ConsoleErr => {
+                    if let Some(mem) = TASKS[CURRENT].memory.as_mut() {
+                        if !mem.valid(args[1], args[2], false) {
+                            return EFAULT;
+                        }
+                        if let Err(error) = mem.prepare(args[1], args[2], false) {
+                            return error.errno();
+                        }
+                        let mut at = 0;
+                        let mut bytes = [0u8; 512];
+                        while at < args[2] {
+                            let count = core::cmp::min(512, args[2] - at);
+                            if let Err(error) = mem.copy_in_into(args[1] + at, &mut bytes[..count])
+                            {
+                                return error;
+                            }
+                            for &byte in &bytes[..count] {
+                                crate::sbi::putchar(byte);
+                            }
+                            at += count;
+                        }
+                        args[2] as isize
+                    } else {
+                        if learning_core::checked_user_range(
+                            args[1],
+                            args[2],
+                            TASKS[CURRENT].base,
+                            TASKS[CURRENT].base + crate::task::APP_SIZE,
+                        )
+                        .is_err()
+                        {
+                            return EFAULT;
+                        }
+                        for offset in 0..args[2] {
+                            crate::sbi::putchar((args[1] as *const u8).add(offset).read());
+                        }
+                        args[2] as isize
                     }
-                    for &byte in &bytes[..count] {
-                        crate::sbi::putchar(byte);
-                    }
-                    at += count;
                 }
-                return args[2] as isize;
+                Entry::File(file) => {
+                    if !file.lock().writable() {
+                        return EBADF;
+                    }
+                    if args[2] == 0 {
+                        return 0;
+                    }
+                    let Some(mem) = TASKS[CURRENT].memory.as_mut() else {
+                        return ENOSYS;
+                    };
+                    if !mem.valid(args[1], args[2], false) {
+                        return EFAULT;
+                    }
+                    let bytes = match mem.copy_in(args[1], args[2]) {
+                        Ok(bytes) => bytes,
+                        Err(error) => return error,
+                    };
+                    match file.lock().write(&bytes) {
+                        Ok(count) => count as isize,
+                        Err(error) => error,
+                    }
+                }
+                Entry::Pipe(end) if end.direction() == Direction::Write => {
+                    drop(end);
+                    crate::pipe::write_current(args[0], args[1], args[2])
+                }
+                Entry::Pipe(_) | Entry::ConsoleIn => EBADF,
             }
-            if learning_core::checked_user_range(
-                args[1],
-                args[2],
-                task.base,
-                task.base + crate::task::APP_SIZE,
-            )
-            .is_err()
-            {
-                return EFAULT;
-            }
-            for offset in 0..args[2] {
-                crate::sbi::putchar((args[1] as *const u8).add(offset).read());
-            }
-            args[2] as isize
         }
         EXIT => {
             crate::task::exit_current(args[0] as i32);
@@ -90,59 +102,86 @@ unsafe fn dispatch_inner(id: usize, args: [usize; 3]) -> isize {
             if args[2] > 65536 {
                 return EINVAL;
             }
-            let Some(mem) = TASKS[CURRENT].memory.as_mut() else {
+            let Some(mem) = TASKS[CURRENT].memory.as_ref() else {
                 return ENOSYS;
             };
             if !mem.valid(args[1], args[2], true) {
                 return EFAULT;
             }
-            if args[0] == 0 {
-                if let Err(e) = mem.prepare(args[1], args[2], true) {
-                    return e.errno();
-                }
-                if args[2] == 0 {
-                    return 0;
-                }
-                let c = crate::sbi::call(2, 0, 0, 0);
-                if c == usize::MAX {
-                    return 0;
-                }
-                if let Err(e) = mem.copy_out(args[1], &[c as u8]) {
-                    return e;
-                }
-                return 1;
-            }
-            let Some(file) = TASKS[CURRENT]
-                .files
-                .get(args[0])
-                .and_then(|f| f.as_ref())
-                .cloned()
-            else {
+            let Some(entry) = TASKS[CURRENT].files.get(args[0]).and_then(Clone::clone) else {
                 return EBADF;
             };
-            if !file.lock().readable() {
-                return EBADF;
+            match entry {
+                Entry::ConsoleIn => {
+                    let Some(mem) = TASKS[CURRENT].memory.as_mut() else {
+                        return ENOSYS;
+                    };
+                    if args[2] == 0 {
+                        return 0;
+                    }
+                    if !mem.valid(args[1], args[2], true) {
+                        return EFAULT;
+                    }
+                    if let Err(error) = mem.prepare(args[1], args[2], true) {
+                        return error.errno();
+                    }
+                    let byte = crate::sbi::call(2, 0, 0, 0);
+                    if byte == usize::MAX {
+                        return 0;
+                    }
+                    match mem.copy_out(args[1], &[byte as u8]) {
+                        Ok(()) => 1,
+                        Err(error) => error,
+                    }
+                }
+                Entry::File(file) => {
+                    if !file.lock().readable() {
+                        return EBADF;
+                    }
+                    if args[2] == 0 {
+                        return 0;
+                    }
+                    let Some(mem) = TASKS[CURRENT].memory.as_mut() else {
+                        return ENOSYS;
+                    };
+                    if !mem.valid(args[1], args[2], true) {
+                        return EFAULT;
+                    }
+                    let mut bytes = alloc::vec::Vec::new();
+                    #[cfg(test_hooks)]
+                    if crate::CASE == "T16" && crate::test_hooks::buffer() {
+                        return ENOMEM;
+                    }
+                    if bytes.try_reserve_exact(args[2]).is_err() {
+                        return ENOMEM;
+                    }
+                    bytes.resize(args[2], 0);
+                    if let Err(error) = mem.prepare(args[1], args[2], true) {
+                        return error.errno();
+                    }
+                    let count = match file.lock().read(&mut bytes) {
+                        Ok(count) => count,
+                        Err(error) => return error,
+                    };
+                    if let Err(error) = mem.copy_out(args[1], &bytes[..count]) {
+                        return error;
+                    }
+                    count as isize
+                }
+                Entry::Pipe(end) if end.direction() == Direction::Read => {
+                    drop(end);
+                    if args[2] != 0 {
+                        let Some(mem) = TASKS[CURRENT].memory.as_ref() else {
+                            return ENOSYS;
+                        };
+                        if !mem.valid(args[1], args[2], true) {
+                            return EFAULT;
+                        }
+                    }
+                    crate::pipe::read_current(args[0], args[1], args[2])
+                }
+                Entry::Pipe(_) | Entry::ConsoleOut | Entry::ConsoleErr => EBADF,
             }
-            let mut bytes = alloc::vec::Vec::new();
-            #[cfg(test_hooks)]
-            if args[2] != 0 && crate::test_hooks::buffer() {
-                return ENOMEM;
-            }
-            if bytes.try_reserve_exact(args[2]).is_err() {
-                return ENOMEM;
-            }
-            bytes.resize(args[2], 0);
-            if let Err(e) = mem.prepare(args[1], args[2], true) {
-                return e.errno();
-            }
-            let count = match file.lock().read(&mut bytes) {
-                Ok(n) => n,
-                Err(error) => return error,
-            };
-            if let Err(e) = mem.copy_out(args[1], &bytes[..count]) {
-                return e;
-            }
-            count as isize
         }
         OPEN => {
             if args[1] > 27 {
@@ -165,19 +204,80 @@ unsafe fn dispatch_inner(id: usize, args: [usize; 3]) -> isize {
                 Ok(file) => file,
                 Err(error) => return error,
             };
-            TASKS[CURRENT].files[fd] = Some(alloc::sync::Arc::new(spin::Mutex::new(file)));
+            TASKS[CURRENT].files[fd] =
+                Some(Entry::File(alloc::sync::Arc::new(spin::Mutex::new(file))));
             fd as isize
         }
         CLOSE => {
-            if args[0] < 3 || args[0] >= 16 {
+            let Some(entry) = TASKS[CURRENT].files.get_mut(args[0]).and_then(Option::take) else {
                 return EBADF;
+            };
+            if matches!(entry, Entry::File(_)) {
+                crate::fs::sync();
             }
-            if TASKS[CURRENT].files[args[0]].take().is_none() {
-                return EBADF;
-            }
-            crate::fs::sync();
+            drop(entry);
             0
         }
+        PIPE => {
+            let Some(first) = (3..16).find(|&fd| TASKS[CURRENT].files[fd].is_none()) else {
+                return EMFILE;
+            };
+            let Some(second) = (first + 1..16).find(|&fd| TASKS[CURRENT].files[fd].is_none())
+            else {
+                return EMFILE;
+            };
+            let size = 2 * core::mem::size_of::<usize>();
+            let Some(memory) = TASKS[CURRENT].memory.as_mut() else {
+                return ENOSYS;
+            };
+            if !memory.valid(args[0], size, true) {
+                return EFAULT;
+            }
+            if let Err(error) = memory.prepare(args[0], size, true) {
+                return error.errno();
+            }
+            let (read_end, write_end) = match crate::pipe::create() {
+                Ok(pair) => pair,
+                Err(error) => return error,
+            };
+            #[cfg(pipe_probe)]
+            if crate::pipe::fail_publish_current() {
+                drop(read_end);
+                drop(write_end);
+                return ENOMEM;
+            }
+            let mut encoded = [0u8; 2 * core::mem::size_of::<usize>()];
+            encoded[..core::mem::size_of::<usize>()].copy_from_slice(&first.to_le_bytes());
+            encoded[core::mem::size_of::<usize>()..].copy_from_slice(&second.to_le_bytes());
+            if let Err(error) = TASKS[CURRENT]
+                .memory
+                .as_mut()
+                .unwrap()
+                .copy_out(args[0], &encoded)
+            {
+                drop(read_end);
+                drop(write_end);
+                return error;
+            }
+            TASKS[CURRENT].files[first] = Some(Entry::Pipe(read_end));
+            TASKS[CURRENT].files[second] = Some(Entry::Pipe(write_end));
+            0
+        }
+        DUP2 => {
+            if args[0] >= 16 || args[1] >= 16 {
+                return EBADF;
+            }
+            let Some(source) = TASKS[CURRENT].files[args[0]].as_ref().cloned() else {
+                return EBADF;
+            };
+            if args[0] == args[1] {
+                return args[1] as isize;
+            }
+            TASKS[CURRENT].files[args[1]] = Some(source);
+            args[1] as isize
+        }
+        #[cfg(pipe_probe)]
+        1101 => crate::pipe::test_control(args[0]),
         SHUTDOWN => {
             if TASKS[CURRENT].pid != 1 {
                 return -1;
@@ -221,6 +321,67 @@ unsafe fn dispatch_inner(id: usize, args: [usize; 3]) -> isize {
                 return EINVAL;
             };
             crate::task::exec_current(command)
+        }
+        EXECV => {
+            if args[1] == 0 || args[1] > 16 {
+                return EINVAL;
+            }
+            let Some(memory) = TASKS[CURRENT].memory.as_mut() else {
+                return ENOSYS;
+            };
+            let pointer_bytes = args[1] * core::mem::size_of::<usize>();
+            if !memory.valid(args[0], pointer_bytes, false) {
+                return EFAULT;
+            }
+            let mut encoded = [0u8; 16 * core::mem::size_of::<usize>()];
+            if let Err(error) = memory.copy_in_into(args[0], &mut encoded[..pointer_bytes]) {
+                return error;
+            }
+            let mut storage = [[0u8; 255]; 16];
+            let mut values = [0usize; 16];
+            for index in 0..args[1] {
+                let start = index * core::mem::size_of::<usize>();
+                values[index] = usize::from_le_bytes(
+                    encoded[start..start + core::mem::size_of::<usize>()]
+                        .try_into()
+                        .unwrap(),
+                );
+                let mut length = 0usize;
+                loop {
+                    let Some(address) = values[index].checked_add(length) else {
+                        return EFAULT;
+                    };
+                    let mut byte = [0u8; 1];
+                    if let Err(error) = TASKS[CURRENT]
+                        .memory
+                        .as_mut()
+                        .unwrap()
+                        .copy_in_into(address, &mut byte)
+                    {
+                        return error;
+                    }
+                    if byte[0] == 0 {
+                        break;
+                    }
+                    if length == 255 {
+                        return EINVAL;
+                    }
+                    storage[index][length] = byte[0];
+                    length += 1;
+                }
+            }
+            let mut strings = [""; 16];
+            for index in 0..args[1] {
+                let mut length = 0;
+                while length < 255 && storage[index][length] != 0 {
+                    length += 1
+                }
+                let Ok(value) = core::str::from_utf8(&storage[index][..length]) else {
+                    return EINVAL;
+                };
+                strings[index] = value;
+            }
+            crate::task::exec_current_args(&strings[..args[1]])
         }
         READDIR => {
             if args[2] > 64 {

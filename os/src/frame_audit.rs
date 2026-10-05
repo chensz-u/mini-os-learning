@@ -61,7 +61,8 @@ pub unsafe fn begin(id: usize) -> bool {
         | mini_abi::TASKINFO
         | mini_abi::READDIR
         | mini_abi::WAITPID
-        | mini_abi::WAITPID_BLOCK => 3,
+        | mini_abi::WAITPID_BLOCK
+        | mini_abi::PIPE => 3,
         usize::MAX => 4, // A user load/store page fault, not a syscall number.
         _ => return false,
     };

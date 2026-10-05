@@ -59,3 +59,24 @@ RISC-V64 的 FileInfo 是 32 字节名字及 usize 大小，共 40 字节；Task
 trap 已把 PC 前移四字节，Waiting 分支不把内核内部占位返回值 0 写入 a0。`next` 每次选择 Ready 前执行完成扫描；成功时先写退出码、再清子表项，最后把 PID 写入父保存的 a0，清等待条件并转 Ready。写回 EFAULT 时父收到错误，但 Zombie 仍在，供后续有效 wait 收取。详细时序见[阻塞等待设计](wait-blocking.md)。
 
 `WAITPID=260` 的非阻塞 ABI 保持原样，子仍活跃返回 EAGAIN。新用户 wrapper 仅在 1004 返回 ENOSYS 时退回旧号加 yield 循环；旧应用和新内核仍按原来的 260 交互。TASKINFO 新增 `TASK_WAITING=4`，原来的 Ready=1、Running=2、Zombie=3 不变，三个检查结构仍分别为 40、56、32 字节。内部 `Task` 新增字段不属于用户结构体 ABI。
+
+## 当前源码的 v0.5 fd、pipe 与 argv 扩展
+
+当前 ABI 保留旧编号并新增 MiniOS 专用调用。RISC-V64 指针仍通过 `usize` 传递，负错误码以 `isize` 返回。`PIPE` 的用户输出布局是两个 `usize`，不是 POSIX `int[2]`；管道池耗尽返回 `ENFILE=-23`，任务 fd 槽耗尽返回 `EMFILE=-24`。
+
+| 名称 / 调用号 | 参数 | 成功与错误 |
+| --- | --- | --- |
+| OPEN / 56 | name 指针、长度、flags | fd 从 3..15 分配；`OPEN_APPEND=2048` 使每次写追加到当时的 EOF |
+| READ / 63、WRITE / 64 | fd、buffer 指针、长度 | 按 fd 对象分派；管道可能短读/短写或在系统调用边界挂起 |
+| CLOSE / 57 | fd、0、0 | 关闭标准 fd 与普通 fd；已关闭或范围错误返回 EBADF=-9 |
+| PIPE / 1006 | 两个 `usize` 输出区指针、0、0 | 成功 0；两个 fd 槽、用户可写缓冲区或固定 6 槽池不足时返回错误，失败不发布半个管道 |
+| DUP2 / 1007 | oldfd、newfd、0 | 成功返回 newfd；先验证来源，来源无效时不覆盖目标；相等且有效为 no-op |
+| EXECV / 1008 | NUL 终止字符串指针数组、参数数、0 | 字符串/参数越界报错误；成功替换用户上下文，入口 a0=argc、a1=argv；失败保留旧地址空间与 fd |
+
+READ/WRITE 的上限检查先于其他验证，长度超过 65536 返回 `EINVAL`。READ 先验证用户地址范围再查 fd/方向，因此坏指针优先 `EFAULT`；其后无效 fd、错误方向优先于零长度成功。WRITE 先查 fd/方向和文件权限；文件与管道的有效零长度调用返回 0 而不访问缓冲区，控制台输出仍验证用户地址。两种调用中无效 fd 或错误方向的零长度请求仍返回 `EBADF`。这些优先级由 T12/T30 目标系统回归固定，不能随对象分派顺序变化。
+
+任务初始 fd 0/1/2 分别引用 ConsoleIn、ConsoleOut、ConsoleErr；后续读写由表项对象类型决定，因此标准 fd 可被 `dup2` 重定向，也可被 `close` 关闭。fork 克隆 fd 表中的引用；exec 成功保留表；close、exit 和用户异常退出释放其拥有的引用。普通 open 始终从 fd 3 分配，这一点与 POSIX 在 0/1/2 空缺时使用最低 fd 的规则不同。
+
+阻塞管道沿用共享内核栈的 syscall-boundary 状态机。READ/WRITE 被挂起时保存用户现场后的操作状态并让调度器运行其他任务；不恢复已离开的 Rust 调用栈。读者复制成功后才消费缓冲数据，写者先从自身地址空间快照将提交的数据；部分写返回正数，用户库 `write_all` 循环补齐。最后写端关闭且缓冲排空才返回 EOF，最后读端关闭后写返回 `EPIPE=-32`，不发送 SIGPIPE。终端暂时无输入仍按旧约定返回 0 并由 Shell yield 轮询，不等同于管道 EOF。
+
+成功 `EXECV` 的 trap 返回路径必须保留新上下文中的 argc；若像普通 syscall 一样把 exec 的 0 写回 a0，程序入口会错误看到 `argc=0`。T32 参数回归和 T34 Shell argv 验收覆盖这一寄存器约定。T30—T34 的运行契约与资源证据见 [本轮记录](../iterations/2026-10-04-pipe-and-shell.md)；构建控制接口仅在相应测试场景启用。

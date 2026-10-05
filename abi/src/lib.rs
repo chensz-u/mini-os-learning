@@ -9,8 +9,20 @@ pub const EXEC: usize = 221;
 pub const WAITPID: usize = 260;
 /// New blocking wait. 260 retains its v0.3/v0.4 nonblocking ABI.
 pub const WAITPID_BLOCK: usize = 1004;
+/// MiniOS descriptor-pair creation ABI: `usize[2]`, not POSIX `int[2]`.
+pub const PIPE: usize = 1006;
+/// Replace one task-local descriptor with a reference to another descriptor.
+pub const DUP2: usize = 1007;
+/// Exec with an argv vector while preserving each argument as a separate string.
+pub const EXECV: usize = 1008;
 pub const OPEN: usize = 56;
 pub const CLOSE: usize = 57;
+pub const OPEN_READ_ONLY: usize = 0;
+pub const OPEN_WRITE_ONLY: usize = 1;
+pub const OPEN_READ_WRITE: usize = 2;
+pub const OPEN_CREATE: usize = 512;
+pub const OPEN_TRUNCATE: usize = 1024;
+pub const OPEN_APPEND: usize = 2048;
 pub const SHUTDOWN: usize = 1000;
 pub const ENOSYS: isize = -38;
 pub const EFAULT: isize = -14;
@@ -21,6 +33,8 @@ pub const EAGAIN: isize = -11;
 pub const ENOSPC: isize = -28;
 pub const ENOMEM: isize = -12;
 pub const EMFILE: isize = -24;
+pub const ENFILE: isize = -23;
+pub const EPIPE: isize = -32;
 pub const ECHILD: isize = -10;
 pub const READDIR: usize = 1001;
 pub const TASKINFO: usize = 1002;
@@ -92,6 +106,8 @@ pub fn errno_name(error: isize) -> &'static str {
         EFAULT => "EFAULT",
         EINVAL => "EINVAL",
         EMFILE => "EMFILE",
+        ENFILE => "ENFILE",
+        EPIPE => "EPIPE",
         ENOSPC => "ENOSPC",
         ENOSYS => "ENOSYS",
         _ => "UNKNOWN",

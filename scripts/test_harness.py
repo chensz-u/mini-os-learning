@@ -7,6 +7,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 import test as runner
+import pipe_acceptance
+import memory_shell_acceptance
+from build import NORMAL_FILE_PROGRAMS
 
 class T17EvidenceTests(unittest.TestCase):
     def setUp(self):
@@ -138,6 +141,349 @@ class T18StageTests(unittest.TestCase):
             with self.subTest(label=label), self.assertRaises(AssertionError):
                 runner.verify("T18", bad, rules)
 
+class PipeAcceptanceTests(unittest.TestCase):
+    def test_t30_requires_fd_and_dup2_behavior(self):
+        text = "USER pipe fd dup2 shared-offset standard-close eof=ok epipe=ok\n[task] pipe_fd exit=0\nRESULT T30 complete\n"
+        pipe_acceptance.verify("T30", text, {})
+        with self.assertRaises(AssertionError):
+            pipe_acceptance.verify("T30", text.replace("shared-offset", "independent"), {})
+
+    def test_t31_correlates_binary_count_and_real_blocking(self):
+        total = 96 * 1024
+        checksum = pipe_acceptance.expected_sum(total)
+        writer2_checksum = pipe_acceptance.expected_sum(total // 2, total // 2)
+        text = f"""USER pipe resource-baseline frames=10 heap=4096
+USER pipe start writer=7 writer2=9 reader=8
+[pipe] parked pid=8 operation=read
+[pipe] resumed pid=8 result=512
+[pipe] parked pid=7 operation=write
+USER pipe peer progress=ok
+[task] pipe_stress exit=42
+[pipe] resumed pid=7 result=512
+USER pipe writer2 bytes=49152 sum={writer2_checksum}
+[task] pipe_stress exit=44
+USER pipe reader bytes={total} sum={checksum}
+USER pipe resources frames=10 heap=4096 restored=ok
+USER pipe stream bytes={total} sum={checksum} verified=binary-fifo
+[task] pipe_stress exit=0
+[task] pipe_stress exit=0
+USER pipe competition start writer0=12 writer1=13
+[pipe] parked pid=12 operation=write
+[pipe] parked pid=13 operation=write
+USER pipe competition waiting writer0=12 writer1=13 capacity=full
+[pipe] resumed pid=12 result=512
+[pipe] resumed pid=13 result=512
+USER pipe competition writer0 pid=12 bytes=16384 sum={pipe_acceptance.expected_competition_sum(writer=0)}
+[task] pipe_stress exit=60
+USER pipe competition writer1 pid=13 bytes=16384 sum={pipe_acceptance.expected_competition_sum(writer=1)}
+[task] pipe_stress exit=61
+USER pipe competition stream bytes=32768 writer0=16384 writer1=16384 sum0={pipe_acceptance.expected_competition_sum(writer=0)} sum1={pipe_acceptance.expected_competition_sum(writer=1)} ordered=ok
+RESULT T31 complete
+"""
+        pipe_acceptance.verify("T31", text, {})
+        variants = [
+            text.replace(f"sum={checksum} verified", "sum=1 verified"),
+            text.replace("[pipe] parked pid=7 operation=write\n", ""),
+            text.replace("[task] pipe_stress exit=42\n", "").replace("[pipe] resumed pid=7 result=512\n", "[pipe] resumed pid=7 result=512\n[task] pipe_stress exit=42\n"),
+            text.replace("USER pipe reader bytes=98304", "USER pipe reader bytes=98303"),
+            text.replace("USER pipe resource-baseline frames=10 heap=4096", "USER pipe resource-baseline frames=10 heap=4097"),
+            text.replace(f"sum={writer2_checksum}", "sum=0"),
+            text.replace("[pipe] parked pid=13 operation=write\n", ""),
+            text.replace("writer1=13 capacity=full", "writer1=12 capacity=full"),
+            text.replace("USER pipe competition stream bytes=32768", "USER pipe competition stream bytes=32767"),
+            text.replace("sum1=", "sum1=0"),
+        ]
+        for bad in variants:
+            with self.assertRaises(AssertionError):
+                pipe_acceptance.verify("T31", bad, {})
+
+    def test_t32_requires_lifecycle_exec_fault_and_equal_resources(self):
+        text = self.t32_fixture()
+        pipe_acceptance.verify("T32", text, {})
+        variants = [
+            text.replace("endpoint=last-writer", "endpoint=other", 1),
+            text.replace("[pipe] resumed pid=1011 result=-32", "[pipe] resumed pid=1011 result=0", 1),
+            text.replace("USER pipe lifecycle event round=100 kind=exec-failure", "USER pipe lifecycle event round=99 kind=exec-failure", 1),
+            text.replace("tasks=1 pipes=0 frames=10 heap=4096 restored=ok", "tasks=1 pipes=1 frames=10 heap=4096 restored=ok", 1),
+            text.replace("[task] fault exit=-11\n", "", 1),
+            text.replace("[pipe] parked pid=1010 operation=read\n", "", 1),
+        ]
+        for bad in variants:
+            with self.assertRaises(AssertionError):
+                pipe_acceptance.verify("T32", bad, {})
+
+    def test_t32_rejects_dup2_without_blocked_wakeup(self):
+        text = self.t32_fixture()
+        chain = [
+            "[pipe] parked pid=1014 operation=write",
+            "USER pipe close-wake waiting round=1 kind=dup2 pid=1014",
+            "USER pipe close-wake close round=1 kind=dup2 pid=1014 endpoint=last-reader action=dup2 source=3 target=5",
+            "[pipe] resumed pid=1014 result=-32",
+            "USER pipe close-wake resumed round=1 kind=dup2 pid=1014 result=-32",
+            "[task] pipe_lifecycle exit=57",
+        ]
+        missing_chain = text
+        for line in chain:
+            missing_chain = missing_chain.replace(line + "\n", "", 1)
+        variants = [
+            missing_chain,
+            text.replace(chain[1] + "\n", "", 1),
+            text.replace("action=dup2 source=3 target=5", "action=close source=3 target=5", 1),
+            text.replace(chain[3], "[pipe] resumed pid=1014 result=0", 1),
+            text.replace(chain[4], "USER pipe close-wake resumed round=1 kind=dup2 pid=9999 result=-32", 1),
+            text.replace(chain[2] + "\n" + chain[3], chain[3] + "\n" + chain[2], 1),
+            text.replace(chain[1], chain[1] + "\n" + chain[1], 1),
+        ]
+        for bad in variants:
+            with self.assertRaises(AssertionError):
+                pipe_acceptance.verify("T32", bad, {})
+
+    def t32_fixture(self):
+        lines = [
+            "USER pipe lifecycle baseline frames=10 heap=4096",
+            "USER pipe lifecycle rounds=100",
+        ]
+        for round_number in range(1, 101):
+            reader = 1000 + round_number * 10
+            writer = reader + 1
+            fault_reader = reader + 2
+            owner = reader + 3
+            replacement = reader + 4
+            lines.extend([
+                f"USER pipe lifecycle round={round_number} begin",
+                f"USER pipe lifecycle event round={round_number} kind=exec-success pid={reader} status=41",
+                "[task] pipe_exec_check exit=41",
+                f"USER pipe lifecycle event round={round_number} kind=exec-failure pid={writer} status=43 errno=-2 fd=retained",
+                f"USER pipe lifecycle event round={round_number} kind=dup2-retained pid={fault_reader} byte=100 status=56",
+                f"[pipe] parked pid={replacement} operation=write",
+                f"USER pipe close-wake waiting round={round_number} kind=dup2 pid={replacement}",
+                f"USER pipe close-wake close round={round_number} kind=dup2 pid={replacement} endpoint=last-reader action=dup2 source=3 target=5",
+                f"[pipe] resumed pid={replacement} result=-32",
+                f"USER pipe close-wake resumed round={round_number} kind=dup2 pid={replacement} result=-32",
+                "[task] pipe_lifecycle exit=57",
+                f"USER pipe lifecycle event round={round_number} kind=dup2-replacement pid={replacement} epipe=-32 byte=114 reused=3/4 status=57",
+                f"USER pipe lifecycle event round={round_number} kind=buffered-eof pid={owner} bytes=abc status=0",
+                f"USER pipe lifecycle event round={round_number} kind=closed-reader-epipe pid={reader} result=-32 status=0",
+                f"[pipe] parked pid={reader} operation=read",
+                f"USER pipe close-wake waiting round={round_number} kind=reader pid={reader}",
+                f"USER pipe close-wake close round={round_number} kind=reader pid={reader} endpoint=last-writer",
+                f"[pipe] resumed pid={reader} result=0",
+                f"USER pipe close-wake resumed round={round_number} kind=reader pid={reader} result=0",
+                f"USER pipe lifecycle event round={round_number} kind=reader-close-eof pid={reader} result=0 status=0",
+                f"[pipe] parked pid={writer} operation=write",
+                f"USER pipe close-wake waiting round={round_number} kind=writer pid={writer}",
+                f"USER pipe close-wake close round={round_number} kind=writer pid={writer} endpoint=last-reader",
+                f"[pipe] resumed pid={writer} result=-32",
+                f"USER pipe close-wake resumed round={round_number} kind=writer pid={writer} result=-32",
+                f"USER pipe lifecycle event round={round_number} kind=writer-close-epipe pid={writer} result=-32 status=55",
+                f"[pipe] parked pid={fault_reader} operation=read",
+                f"USER pipe close-wake waiting round={round_number} kind=fault-owner pid={fault_reader}",
+                f"USER pipe close-wake owner-start round={round_number} reader={fault_reader} owner={owner}",
+                "[task] fault exit=-11",
+                f"[pipe] resumed pid={fault_reader} result=0",
+                f"USER pipe close-wake resumed round={round_number} kind=fault-owner pid={fault_reader} result=0",
+                f"USER pipe lifecycle event round={round_number} kind=fault-owner-eof reader={fault_reader} owner={owner} result=0 reader-status=0 owner-status=-11",
+                f"USER pipe lifecycle round={round_number} tasks=1 pipes=0 frames=10 heap=4096 restored=ok",
+            ])
+        lines.extend([
+            "USER pipe lifecycle complete rounds=100 frames=10 heap=4096",
+            "RESULT T32 complete",
+        ])
+        return "\n".join(lines) + "\n"
+
+    def test_t32_rejects_one_time_lifecycle_summary_without_close_wake_rounds(self):
+        text = """USER pipe lifecycle baseline frames=10 heap=4096
+USER pipe exec fd=3 bytes=exec
+[task] pipe_exec_check exit=41
+[task] fault exit=-11
+USER pipe lifecycle rounds=100 eof=buffered epipe=closed dup=independent exec=retained fault=closed resources=exact-per-round frames=10 heap=4096
+RESULT T32 complete
+"""
+        with self.assertRaises(AssertionError):
+            pipe_acceptance.verify("T32", text, {})
+
+    def test_t33_requires_failpoint_rollback_retry_and_partial_launch_cleanup(self):
+        parked = "".join(f"[pipe] parked pid={pid} operation=read\n" for pid in range(1, 7))
+        text = """USER pipe cross-page baseline frames=10 heap=4096 data=3 tables=4 leaves=7
+USER pipe cross-page rollback frames=10 heap=4096 data=3 tables=4 leaves=7 attempts=4 fired=1 install=1 undo=1 active=0
+USER pipe cross-page retry repeated=no-growth data=3 tables=6 leaves=7 retained-empty-tables=2 shrink=ok
+USER pipe publish-failure injected=1 released=ok retry=ok active=0
+USER pipe startup-gate begin blockers=6
+""" + parked + """USER pipe startup-gate all-waiting=6
+[shell] fork stage 1 failed=-11 (EAGAIN)
+[task] pipe_failure exit=125
+USER pipe startup-gate partial-fork=EAGAIN children=1 started=0 blockers=6 reaped=ok gates=0 resources=restored
+""" + "[task] pipe_failure exit=0\n" * 9 + """USER pipe failure baseline frames=12 heap=12288
+USER pipe failure paths=fd-capacity,cow,cross-page,ENOMEM,pool,startup-gate resources=restored frames=12 heap=12288
+RESULT T33 complete
+"""
+        pipe_acceptance.verify("T33", text, {})
+        variants = [
+            text.replace("attempts=4 fired=1", "attempts=4 fired=0"),
+            text.replace("install=1 undo=1", "install=1 undo=0"),
+            text.replace("retry=ok", "retry=missing", 1),
+            text.replace("rollback frames=10 heap=4096", "rollback frames=11 heap=4096"),
+            text.replace("resources=restored frames=12 heap=12288", "resources=restored frames=13 heap=12288"),
+            text.replace("[shell] fork stage 1 failed=-11 (EAGAIN)\n", ""),
+        ]
+        for bad in variants:
+            with self.assertRaises(AssertionError):
+                pipe_acceptance.verify("T33", bad, {})
+
+    def test_t34_requires_exact_raw_output_and_restart_persistence(self):
+        first = """RESULT T34 session-complete
+USER shell argv argc=3 arg0=argvcheck arg1=alpha arg2=beta
+[task] argvcheck exit=0
+[shell] stage=0 child=11 exit=0
+USER shell argv quoted=ok empty=utf8 operators=literal backslash=literal
+[task] argvcheck exit=0
+[shell] stage=0 child=12 exit=0
+bytes=6 lines=0
+[task] cat exit=0
+[shell] stage=0 child=13 exit=0
+abcXYZ[task] cat exit=0
+[shell] stage=0 child=14 exit=0
+AabcXYZ[task] cat exit=0
+[shell] stage=0 child=15 exit=0
+a|b > c[task] cat exit=0
+[shell] stage=0 child=16 exit=0
+你好[task] cat exit=0
+[shell] stage=0 child=17 exit=0
+[shell] syntax error: OutputNotLast
+[shell] exec failed=-2 (ENOENT)
+cat: open failed=-2
+sum: invalid integer
+help history shutdown
+bytes=102400 lines=0
+mini-os> cat review-big9.txt | wc | definitely-missing
+wc: output failed=-32
+[task] wc exit=1
+[shell] stage=1 child=21 exit=1
+[shell] stage=2 child=22 exit=127
+mini-os>
+"""
+        second = """RESULT T34 session-complete
+bytes=6 lines=0
+[task] cat exit=0
+[shell] stage=0 child=18 exit=0
+AabcXYZ[task] cat exit=0
+[shell] stage=0 child=19 exit=0
+original[task] cat exit=0
+[shell] stage=0 child=20 exit=0
+"""
+        pipe_acceptance.verify("T34", first, {"phase": "write-and-shell"})
+        pipe_acceptance.verify("T34", second, {"phase": "read-after-restart"})
+        with self.assertRaises(AssertionError):
+            pipe_acceptance.verify("T34", second.replace("AabcXYZ", "AabcXY"), {"phase": "read-after-restart"})
+        for bad in [
+            first.replace("wc: output failed=-32\n", "", 1),
+            first.replace("[task] wc exit=1", "[task] wc exit=0", 1),
+            first.replace("[shell] stage=1 child=21 exit=1", "[shell] stage=1 child=21 exit=0", 1),
+            first.replace("[shell] stage=2 child=22 exit=127", "[shell] stage=2 child=22 exit=0", 1),
+            first.replace("bytes=102400 lines=0", "bytes=102399 lines=0", 1),
+        ]:
+            with self.assertRaises(AssertionError):
+                pipe_acceptance.verify("T34", bad, {"phase": "write-and-shell"})
+
+    def test_t35_requires_success_and_distinct_output_error_results(self):
+        text = """USER wc probe begin case=success pid=20 expected_status=0 expected_errno=0
+bytes=7 lines=1
+[task] wc exit=0
+USER wc probe end case=success pid=20 status=0 expected_status=0 expected_errno=0
+USER wc probe begin case=closed pid=21 expected_status=1 expected_errno=-9
+wc: output failed=-9
+[task] wc exit=1
+USER wc probe end case=closed pid=21 status=1 expected_status=1 expected_errno=-9
+USER wc probe begin case=wrong-direction pid=22 expected_status=1 expected_errno=-9
+wc: output failed=-9
+[task] wc exit=1
+USER wc probe end case=wrong-direction pid=22 status=1 expected_status=1 expected_errno=-9
+USER wc probe begin case=epipe pid=23 expected_status=1 expected_errno=-32
+wc: output failed=-32
+[task] wc exit=1
+USER wc probe end case=epipe pid=23 status=1 expected_status=1 expected_errno=-32
+USER wc probe begin case=enospc pid=24 expected_status=1 expected_errno=-28
+wc: output failed=-28
+[task] wc exit=1
+USER wc probe end case=enospc pid=24 status=1 expected_status=1 expected_errno=-28
+USER wc probe results success=0 closed=1 wrong-direction=1 epipe=1 enospc=1
+RESULT T35 complete
+"""
+        pipe_acceptance.verify("T35", text, {})
+        variants = [
+            text.replace("wc: output failed=-9\n", "", 1),
+            text.replace("wc: output failed=-32", "wc: output failed=-9", 1),
+            text.replace("USER wc probe end case=epipe pid=23 status=1", "USER wc probe end case=epipe pid=99 status=1", 1),
+            text.replace("[task] wc exit=1", "[task] wc exit=0", 1),
+            text.replace("USER wc probe begin case=wrong-direction", "USER wc probe begin case=closed", 1),
+            text.replace("enospc=1", "enospc=0", 1),
+        ]
+        for bad in variants:
+            with self.assertRaises(AssertionError):
+                pipe_acceptance.verify("T35", bad, {})
+
+class MemoryShellAcceptanceTests(unittest.TestCase):
+    def fixture(self):
+        return """mini-os> cowdemo
+[task] cowdemo exit=31
+cowdemo parent: page0=41 page1=52 reserved=3 resident=3 fork_bytes=0 copies=3
+USER cowdemo isolation=both-directions exit=31 released=3
+[task] cowdemo exit=0
+[shell] stage=0 child=41 exit=0
+mini-os> heapdemo
+[task] heapdemo exit=32
+USER heapdemo lazy=4 zero=4 isolated=1 shrink=4 regrow-zero=4 bounds=4
+[task] heapdemo exit=0
+[shell] stage=0 child=42 exit=0
+mini-os> vmstat
+vmstat v1: physical=38 data=17 tables=21 peak=50
+events: global_copies=8 unique_reuses=5 lazy=11 process_copies=0 process_lazy=0 mode=0
+[task] vmstat exit=0
+[shell] stage=0 child=43 exit=0
+mini-os> shutdown
+RESULT shell session-complete
+"""
+
+    def test_exact_manifest_and_three_command_exit_chains(self):
+        memory_shell_acceptance.verify(self.fixture(), NORMAL_FILE_PROGRAMS)
+        for bad_names in [
+            list(NORMAL_FILE_PROGRAMS[:-1]),
+            list(NORMAL_FILE_PROGRAMS) + ["wc_failure"],
+            [name for name in NORMAL_FILE_PROGRAMS if name != "wc"],
+        ]:
+            with self.assertRaises(AssertionError):
+                memory_shell_acceptance.verify(self.fixture(), bad_names)
+
+    def test_normal_shell_rejects_timer_diagnostics_including_echo(self):
+        text = self.fixture()
+        for replacement in (
+            "[timer] tick=2\nmini-os> vmstat",
+            "mini-os> [timer] tick=2\nvmstat",
+            "mini-os> vmsta[timer] tick=2\nt",
+        ):
+            with self.subTest(replacement=replacement), self.assertRaisesRegex(
+                AssertionError, "timer"
+            ):
+                memory_shell_acceptance.verify(
+                    text.replace("mini-os> vmstat", replacement), NORMAL_FILE_PROGRAMS
+                )
+
+    def test_rejects_missing_or_nonzero_task_and_stage_exits(self):
+        text = self.fixture()
+        variants = [
+            text.replace("[shell] stage=0 child=41 exit=0", "[shell] child exit=0"),
+            text.replace("[task] heapdemo exit=0", "[task] heapdemo exit=1"),
+            text.replace("[shell] stage=0 child=43 exit=0", "[shell] stage=0 child=43 exit=1"),
+            text.replace("mode=0", "mode=1"),
+            text.replace("fork_bytes=0", "fork_bytes=1"),
+            text.replace("process_copies=0", "process_copies=1"),
+            text.replace("mini-os> shutdown", "[pipe] parked pid=99 operation=read\nmini-os> shutdown"),
+            text.replace("USER cowdemo isolation=both-directions exit=31 released=3\n", ""),
+        ]
+        for bad in variants:
+            with self.assertRaises(AssertionError):
+                memory_shell_acceptance.verify(bad, NORMAL_FILE_PROGRAMS)
+
 class HarnessTests(unittest.TestCase):
     def test_fd_resource_and_phase_evidence(self):
         rules, text = fd_evidence(1)
@@ -157,7 +503,8 @@ class HarnessTests(unittest.TestCase):
                 runner.verify("T18", bad, rules)
 
     def test_file_probes_reject_manual_run_before_launch(self):
-        for case in ["T15", "T16", "T18", "T19", "T20", "T21", "T22", "T29"]:
+        for case in ["T15", "T16", "T18", "T19", "T20", "T21", "T22", "T29",
+                     "T30", "T31", "T32", "T33", "T34", "T35"]:
             with self.subTest(case=case), patch.object(sys, "argv", ["run.py", case]), \
                     patch("subprocess.run") as launch:
                 with self.assertRaises(SystemExit) as stopped:
@@ -166,7 +513,8 @@ class HarnessTests(unittest.TestCase):
                 launch.assert_not_called()
 
     def test_fd_probe_rejects_debug_before_launch(self):
-        for case in ["T18", "T19", "T20", "T21", "T22", "T29"]:
+        for case in ["T18", "T19", "T20", "T21", "T22", "T29",
+                     "T30", "T31", "T32", "T33", "T34", "T35"]:
             with self.subTest(case=case), patch.object(sys, "argv", ["run.py", case, "--debug"]), patch("subprocess.run") as launch:
                 with self.assertRaises(SystemExit) as stopped:
                     runpy.run_path(str(runner.ROOT / "scripts/run.py"), run_name="__main__")

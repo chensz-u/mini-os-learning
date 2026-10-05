@@ -3,6 +3,7 @@
 
 pub mod command;
 pub mod elf;
+pub mod pipeline;
 
 use core::ops::Range;
 
