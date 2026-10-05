@@ -9,6 +9,12 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 TARGET = "riscv64gc-unknown-none-elf"
 BUILD = ROOT / "build"
+NORMAL_FILE_PROGRAMS = (
+    "shell", "hello", "sum", "cat", "upper", "wc", "writefile", "fault",
+    "breakpoint", "fscheck", "lifecycle", "exec_child", "isolate_a", "isolate_b",
+    "spin", "peer", "badsys", "ls", "ps", "free", "capacity", "cowdemo",
+    "heapdemo", "vmstat",
+)
 
 def checked_target(path):
     if path.is_symlink() or path.parent.is_symlink() or (path.exists() and not path.is_file()):
@@ -51,9 +57,10 @@ def build(case):
     print(f"BUILD CASE={case} FORK_MODE={env['FORK_MODE']}", flush=True)
     scenarios = {"T03": ["hello"], "T04": ["badsys"], "T05": ["batch_a", "fault", "breakpoint", "batch_d"],
                  "T06": ["yield_a", "yield_b"], "T07": ["spin", "peer"],
-                 "T08": ["isolate_a", "isolate_b"], "T09": ["protect", "peer"], "T10": ["lifecycle", "exec_child"], "P01": ["orphan"], "T14": ["stability", "exec_child"], "T17": ["waitcheck"], "T23": ["vmbench"], "T24": [], "T25": [], "T26": [], "T27": [], "T28": ["vmprotect"]}
-    file_case=case in ["T11","T12","T13","T15","T16","T18","T19","T20","T21","T22","T29","shell"]
-    file_programs=["shell","hello","sum","cat","writefile","fault","breakpoint","fscheck","lifecycle","exec_child","isolate_a","isolate_b","spin","peer","badsys","ls","ps","free","capacity","cowdemo","heapdemo","vmstat"]
+                 "T08": ["isolate_a", "isolate_b"], "T09": ["protect", "peer"], "T10": ["lifecycle", "exec_child"], "P01": ["orphan"], "T14": ["stability", "exec_child"], "T17": ["waitcheck"], "T23": ["vmbench"], "T24": [], "T25": [], "T26": [], "T27": [], "T28": ["vmprotect"],
+                 "T30": ["pipe_fd"], "T31": ["pipe_stress"], "T32": ["pipe_lifecycle"], "T33": ["pipe_failure"], "T34": [], "T35": []}
+    file_case=case in ["T11","T12","T13","T15","T16","T18","T19","T20","T21","T22","T29","T30","T31","T32","T33","T34","T35","shell"]
+    file_programs=list(NORMAL_FILE_PROGRAMS)
     if case in ["T15", "T16"]:
         file_programs.append({"T15": "filemodel", "T16": "failpaths"}[case])
     if case in ["T20", "T21", "T22"]:
@@ -64,7 +71,19 @@ def build(case):
         file_programs.extend(["rollback_driver", "rollback_small", "rollback_large"])
     if case == "T18":
         file_programs.extend(["fd_lifecycle", "fd_exec_check"])
-    if case not in scenarios and case not in ["T01","T02","T11","T12","T13","T15","T16","T18","T19","T20","T21","T22","T29","shell"]:
+    if case == "T30":
+        file_programs.append("pipe_fd")
+    if case == "T31":
+        file_programs.append("pipe_stress")
+    if case == "T32":
+        file_programs.extend(["pipe_lifecycle", "pipe_exec_check"])
+    if case == "T33":
+        file_programs.extend(["pipe_failure", "gateprobe"])
+    if case == "T34":
+        file_programs.append("argvcheck")
+    if case == "T35":
+        file_programs.append("wc_failure")
+    if case not in scenarios and case not in ["T01","T02","T11","T12","T13","T15","T16","T18","T19","T20","T21","T22","T29","T30","T31","T32","T33","T34","T35","shell"]:
         raise SystemExit(f"Unknown CASE: {case}")
     apps = file_programs if file_case else scenarios.get(case, [])
     target = pathlib.Path(env.get("CARGO_TARGET_DIR", ROOT / "target"))
@@ -81,7 +100,7 @@ def build(case):
         subprocess.run(["cargo", "build", "--locked", "-p", "mini-user", "--bin", name, "--release", "--target", TARGET], cwd=ROOT, env=app_env, check=True)
         copy_generated(target / TARGET / "release" / name, app_dir / name)
         subprocess.run(["riscv64-linux-gnu-objcopy","--strip-debug",str(app_dir/name)],check=True)
-    embedded=[{"T13":"capacity","T15":"filemodel","T16":"failpaths","T18":"fd_lifecycle","T19":"rollback_driver","T20":"vmcheck","T21":"vmfail","T22":"vmcombo","T29":"regcheck"}.get(case,"shell")] if file_case else apps
+    embedded=[{"T13":"capacity","T15":"filemodel","T16":"failpaths","T18":"fd_lifecycle","T19":"rollback_driver","T20":"vmcheck","T21":"vmfail","T22":"vmcombo","T29":"regcheck","T30":"pipe_fd","T31":"pipe_stress","T32":"pipe_lifecycle","T33":"pipe_failure","T35":"wc_failure"}.get(case,"shell")] if file_case else apps
     lines = [f'({json_name(name)}, include_bytes!({json_name(str(app_dir / name))})),\n' for name in embedded]
     (BUILD / "apps.rs").write_text("pub static APPS: &[(&str, &[u8])] = &[\n" + "".join(lines) + "];\n")
     subprocess.run(["cargo", "build", "--locked", "-p", "mini-os", "--release", "--target", TARGET], cwd=ROOT, env=env, check=True)

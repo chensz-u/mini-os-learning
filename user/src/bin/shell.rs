@@ -5,33 +5,41 @@ fn execute(line: &str) {
     if line.is_empty() {
         return;
     }
-    if line == "help" {
-        println!(
-            "help hello sum <a> <b> cat <file> writefile <file> <text> fault fscheck shutdown; ls ps free history"
-        );
+    let pipeline = match learning_core::pipeline::Pipeline::parse(line) {
+        Ok(pipeline) => pipeline,
+        Err(error) => {
+            println_to(2, format_args!("[shell] syntax error: {:?}", error));
+            return;
+        }
+    };
+    let builtin = |name: &str| matches!(name, "help" | "history" | "shutdown");
+    let first = pipeline.stage(0).unwrap();
+    let args = first.command.args();
+    if pipeline.len() == 1
+        && first.input().is_none()
+        && first.output().is_none()
+        && builtin(args[0])
+    {
+        if first.command.len() != 1 {
+            println_to(2, format_args!("[shell] built-ins take no arguments"));
+        } else if args[0] == "help" {
+            println!("help history shutdown; ls ps free; cat [file] | upper | wc; < input, > truncate, >> append");
+        } else if args[0] == "shutdown" {
+            syscall(SHUTDOWN, [0; 3]);
+        }
         return;
     }
-    if line == "shutdown" {
-        syscall(SHUTDOWN, [0; 3]);
-        return;
+    for index in 0..pipeline.len() {
+        let stage = pipeline.stage(index).unwrap();
+        if builtin(stage.command.args()[0]) {
+            println_to(
+                2,
+                format_args!("[shell] built-ins cannot run in pipelines or redirections"),
+            );
+            return;
+        }
     }
-    let child = fork();
-    if child < 0 {
-        println!("[shell] fork failed={} ({})", child, errno_name(child));
-        return;
-    }
-    if child == 0 {
-        let error = exec(line);
-        println!("[shell] exec failed={} ({})", error, errno_name(error));
-        exit(127);
-    }
-    let mut status = 0;
-    let result = waitpid(child as usize, &mut status);
-    if result < 0 {
-        println!("[shell] wait failed={} ({})", result, errno_name(result));
-    } else {
-        println!("[shell] child exit={}", status);
-    }
+    let _ = launch_pipeline(&pipeline);
 }
 #[no_mangle]
 pub extern "C" fn main(_: usize, _: usize) -> i32 {

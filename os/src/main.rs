@@ -3,10 +3,12 @@
 extern crate alloc;
 use core::arch::global_asm;
 mod console;
+mod fd;
 #[cfg(frame_audit)]
 mod frame_audit;
 mod fs;
 mod mm;
+mod pipe;
 #[cfg(protection_probe)]
 mod protection_probe;
 mod sbi;
@@ -77,6 +79,12 @@ pub extern "C" fn rust_main() -> ! {
                 | "T21"
                 | "T22"
                 | "T29"
+                | "T30"
+                | "T31"
+                | "T32"
+                | "T33"
+                | "T34"
+                | "T35"
                 | "shell"
         ) {
             assert!(fs::init(), "missing or incompatible teaching disk");

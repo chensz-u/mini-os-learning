@@ -26,4 +26,10 @@ M2 `write` 只接受 fd 1、2，并要求整个半开区间 `[ptr, ptr+len)` 位
 
 解释题：“-14 怎样从内核回到用户？”参考口述：“内核发现用户区间非法，返回 EFAULT=-14。trap 把返回值写入保存的 a0，恢复上下文后用户从 ecall 下一条指令继续，把 a0 当成有符号 isize。CPU 只负责切换特权状态，错误码含义由双方 ABI 约定。”
 
+## 当前版本扩展：fd 对象与 execv
+
+本章的 M2 测试保持历史不变。当前 v0.5 的 READ/WRITE 不再仅根据 fd 数值判断标准输出，而是先查任务 fd 表中的对象。`PIPE=1006`、`DUP2=1007`、`EXECV=1008` 是 MiniOS 自定义 ABI；其中 pipe 输出两个 `usize`。新 ABI 参数、错误优先级、阻塞返回以及 `OPEN_APPEND` 见[当前系统调用表](../design/syscalls.md#当前源码的-v05-fd-pipe-与-argv-扩展)。
+
+exec 成功是寄存器语义的特例：trap 不把系统调用返回 0 写进新程序的 a0，而保留 `a0=argc`、`a1=argv`；exec 失败才把 errno 写回原进程。这个边界由 T32 的 execv 参数探针和 T34 的 Shell 参数测试实际执行。
+
 [上一章](08-user-mode.md) · [下一章](10-batch-and-fault.md) · [返回索引](../index.md)

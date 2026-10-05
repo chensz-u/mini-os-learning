@@ -12,8 +12,15 @@ fn main() {
     assert!(matches!(mode.as_str(), "cow" | "eager"));
     println!("cargo:rerun-if-changed=../build/apps.rs");
     let case = env::var("MINI_OS_CASE").unwrap_or_else(|_| "T01".into());
+    println!("cargo:rustc-check-cfg=cfg(timer_probe)");
+    // Shell acceptance also needs uninterrupted command/result records.
+    // Other lesson/test builds retain their timer observation.
+    if !matches!(case.as_str(), "shell" | "T34") {
+        println!("cargo:rustc-cfg=timer_probe");
+    }
     println!("cargo:rustc-check-cfg=cfg(test_hooks)");
     println!("cargo:rustc-check-cfg=cfg(frame_audit)");
+    println!("cargo:rustc-check-cfg=cfg(pipe_probe)");
     println!("cargo:rustc-check-cfg=cfg(switch_probe)");
     if matches!(case.as_str(), "T28" | "T29") {
         println!("cargo:rustc-cfg=switch_probe");
@@ -22,8 +29,11 @@ fn main() {
     if matches!(case.as_str(), "T24" | "T25" | "T26" | "T27") {
         println!("cargo:rustc-cfg=protection_probe");
     }
-    if matches!(case.as_str(), "T19" | "T21") {
+    if matches!(case.as_str(), "T19" | "T21" | "T33") {
         println!("cargo:rustc-cfg=frame_audit");
+    }
+    if matches!(case.as_str(), "T31" | "T32" | "T33" | "T35") {
+        println!("cargo:rustc-cfg=pipe_probe");
     }
     if matches!(case.as_str(), "T16" | "T17") {
         println!("cargo:rustc-cfg=test_hooks");

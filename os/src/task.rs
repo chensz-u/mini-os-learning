@@ -1,7 +1,5 @@
 use crate::{println, sbi, CASE};
-use alloc::sync::Arc;
 use core::arch::asm;
-pub type FileHandle = Arc<spin::Mutex<crate::fs::OpenFile>>;
 include!(concat!(env!("OUT_DIR"), "/apps.rs"));
 pub const MAX_TASKS: usize = 8;
 pub const APP_BASE: usize = 0x81000000;
@@ -73,8 +71,9 @@ pub struct Task {
     pub pid: usize,
     pub parent: usize,
     pub orphan: bool,
-    pub files: [Option<FileHandle>; 16],
+    pub files: [Option<crate::fd::Entry>; 16],
     waiting: Option<WaitCondition>,
+    pub pending_io: Option<crate::pipe::PendingIo>,
     #[cfg(test_hooks)]
     timer_wait: bool,
 }
@@ -92,6 +91,7 @@ impl Task {
             orphan: false,
             files: [const { None }; 16],
             waiting: None,
+            pending_io: None,
             #[cfg(test_hooks)]
             timer_wait: false,
         }
@@ -126,6 +126,12 @@ pub fn paged() -> bool {
             | "P01"
             | "T28"
             | "T29"
+            | "T30"
+            | "T31"
+            | "T32"
+            | "T33"
+            | "T34"
+            | "T35"
             | "shell"
     )
 }
@@ -186,6 +192,12 @@ pub fn init() -> ! {
                     | "T23"
                     | "T28"
                     | "T29"
+                    | "T30"
+                    | "T31"
+                    | "T32"
+                    | "T33"
+                    | "T34"
+                    | "T35"
                     | "shell"
             ) && i > 0
             {
@@ -242,8 +254,9 @@ pub fn init() -> ! {
                 pid: NEXT_PID,
                 parent: 0,
                 orphan: false,
-                files: [const { None }; 16],
+                files: crate::fd::Entry::standard(),
                 waiting: None,
+                pending_io: None,
                 #[cfg(test_hooks)]
                 timer_wait: false,
             };
@@ -360,11 +373,14 @@ unsafe fn activate(index: usize) {
     }
 }
 pub unsafe fn exit_current(code: i32) {
+    #[cfg(pipe_probe)]
+    crate::pipe::cancel_test_owner(TASKS[CURRENT].pid);
     #[cfg(frame_audit)]
     crate::frame_audit::exiting(TASKS[CURRENT].pid);
     TASKS[CURRENT].exit = code;
     TASKS[CURRENT].state = State::Zombie;
     TASKS[CURRENT].memory.take();
+    TASKS[CURRENT].pending_io = None;
     TASKS[CURRENT].files.fill(None);
     println!("[task] {} exit={}", TASKS[CURRENT].name, code);
     let pid = TASKS[CURRENT].pid;
@@ -424,6 +440,7 @@ pub unsafe fn fork_current() -> isize {
         orphan: false,
         files,
         waiting: None,
+        pending_io: None,
         #[cfg(test_hooks)]
         timer_wait: false,
     };
@@ -434,7 +451,9 @@ pub unsafe fn exec_current(command: &str) -> isize {
         return mini_abi::EINVAL;
     };
     let storage = parsed.args();
-    let args = &storage[..parsed.len()];
+    exec_current_args(&storage[..parsed.len()])
+}
+pub unsafe fn exec_current_args(args: &[&str]) -> isize {
     let Some(&name) = args.first() else {
         return mini_abi::EINVAL;
     };
@@ -455,6 +474,12 @@ pub unsafe fn exec_current(command: &str) -> isize {
             | "T21"
             | "T22"
             | "T29"
+            | "T30"
+            | "T31"
+            | "T32"
+            | "T33"
+            | "T34"
+            | "T35"
             | "shell"
     ) {
         let program = match crate::fs::read_program(name) {
@@ -549,6 +574,7 @@ pub unsafe fn wait_blocking(pid: usize, status: usize) -> isize {
     0 // Internal placeholder; trap must not overwrite the deferred return value.
 }
 unsafe fn complete_waits() {
+    crate::pipe::complete_waiters();
     for caller in 0..MAX_TASKS {
         if TASKS[caller].state != State::Waiting {
             continue;
@@ -587,6 +613,7 @@ pub unsafe fn tick() {
     TICKS += 1;
     arm_timer();
     let ticks = TICKS;
+    #[cfg(timer_probe)]
     if ticks <= 3 {
         println!("[timer] tick={}", ticks);
     }

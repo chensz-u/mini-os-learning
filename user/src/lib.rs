@@ -21,6 +21,37 @@ pub fn syscall(id: usize, args: [usize; 3]) -> isize {
 pub fn write(fd: usize, bytes: &[u8]) -> isize {
     syscall(WRITE, [fd, bytes.as_ptr() as usize, bytes.len()])
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WriteError {
+    pub written: usize,
+    pub errno: isize,
+}
+pub fn write_all(fd: usize, bytes: &[u8]) -> Result<(), WriteError> {
+    let mut written = 0;
+    while written < bytes.len() {
+        let result = write(fd, &bytes[written..]);
+        if result < 0 {
+            return Err(WriteError {
+                written,
+                errno: result,
+            });
+        }
+        if result == 0 {
+            return Err(WriteError {
+                written,
+                errno: EIO,
+            });
+        }
+        written += result as usize;
+    }
+    Ok(())
+}
+pub fn pipe(fds: &mut [usize; 2]) -> isize {
+    syscall(PIPE, [fds.as_mut_ptr() as usize, 0, 0])
+}
+pub fn dup2(oldfd: usize, newfd: usize) -> isize {
+    syscall(DUP2, [oldfd, newfd, 0])
+}
 pub fn yield_now() {
     syscall(YIELD, [0; 3]);
 }
@@ -38,6 +69,21 @@ pub fn fork() -> isize {
 }
 pub fn exec(command: &str) -> isize {
     syscall(EXEC, [command.as_ptr() as usize, command.len(), 0])
+}
+pub fn execv(args: &[&str]) -> isize {
+    if args.is_empty() || args.len() > 16 {
+        return EINVAL;
+    }
+    let mut storage = [[0u8; 256]; 16];
+    let mut pointers = [0usize; 16];
+    for (index, argument) in args.iter().enumerate() {
+        if argument.len() > 255 || argument.as_bytes().contains(&0) {
+            return EINVAL;
+        }
+        storage[index][..argument.len()].copy_from_slice(argument.as_bytes());
+        pointers[index] = storage[index].as_ptr() as usize;
+    }
+    syscall(EXECV, [pointers.as_ptr() as usize, args.len(), 0])
 }
 pub fn brk(address: usize) -> isize {
     syscall(BRK, [address, 0, 0])
@@ -110,6 +156,9 @@ pub unsafe fn arg<'a>(index: usize, argc: usize, argv: usize) -> Option<&'a str>
     core::str::from_utf8(core::slice::from_raw_parts(pointer, len)).ok()
 }
 pub fn print(args: fmt::Arguments) {
+    print_to(1, args);
+}
+pub fn print_to(fd: usize, args: fmt::Arguments) {
     struct Buffer {
         data: [u8; 512],
         len: usize,
@@ -131,7 +180,10 @@ pub fn print(args: fmt::Arguments) {
         len: 0,
     };
     let _ = buffer.write_fmt(args);
-    let _ = write(1, &buffer.data[..buffer.len]);
+    let _ = write_all(fd, &buffer.data[..buffer.len]);
+}
+pub fn println_to(fd: usize, args: fmt::Arguments) {
+    print_to(fd, format_args!("{}\n", args));
 }
 pub fn read(fd: usize, bytes: &mut [u8]) -> isize {
     syscall(READ, [fd, bytes.as_mut_ptr() as usize, bytes.len()])
@@ -141,6 +193,218 @@ pub fn open(name: &str, flags: usize) -> isize {
 }
 pub fn close(fd: usize) -> isize {
     syscall(CLOSE, [fd, 0, 0])
+}
+pub const EIO: isize = -5;
+pub fn launch_pipeline(pipeline: &learning_core::pipeline::Pipeline) -> isize {
+    if pipeline.is_empty() || pipeline.len() > 4 {
+        return EINVAL;
+    }
+    let stages = pipeline.len();
+    let mut data_pipes = [[usize::MAX; 2]; 3];
+    for index in 0..stages.saturating_sub(1) {
+        let result = pipe(&mut data_pipes[index]);
+        if result < 0 {
+            close_pipeline_fds(&data_pipes, index, None, None);
+            println_to(2, format_args!("[shell] pipe allocation failed"));
+            return result;
+        }
+    }
+    let mut gate = [usize::MAX; 2];
+    let gate_result = pipe(&mut gate);
+    if gate_result < 0 {
+        close_pipeline_fds(&data_pipes, stages.saturating_sub(1), None, None);
+        println_to(2, format_args!("[shell] startup gate allocation failed"));
+        return gate_result;
+    }
+    let input = if let Some(name) = pipeline.stage(0).unwrap().input() {
+        let fd = open(name, OPEN_READ_ONLY);
+        if fd < 0 {
+            close_pipeline_fds(&data_pipes, stages.saturating_sub(1), Some(gate), None);
+            println_to(
+                2,
+                format_args!("[shell] input open failed={} ({})", fd, errno_name(fd)),
+            );
+            return fd;
+        }
+        Some(fd as usize)
+    } else {
+        None
+    };
+    let output = if let Some(last) = pipeline.stage(stages - 1) {
+        if let Some(name) = last.output() {
+            let flags = OPEN_WRITE_ONLY
+                | OPEN_CREATE
+                | if last.append() {
+                    OPEN_APPEND
+                } else {
+                    OPEN_TRUNCATE
+                };
+            let fd = open(name, flags);
+            if fd < 0 {
+                close_pipeline_fds(&data_pipes, stages.saturating_sub(1), Some(gate), input);
+                println_to(
+                    2,
+                    format_args!("[shell] output open failed={} ({})", fd, errno_name(fd)),
+                );
+                return fd;
+            }
+            Some(fd as usize)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let mut children = [0usize; 4];
+    let mut started = 0usize;
+    for index in 0..stages {
+        let child = fork();
+        if child < 0 {
+            close(gate[1]);
+            close(gate[0]);
+            close_pipeline_fds(&data_pipes, stages.saturating_sub(1), None, None);
+            if let Some(fd) = input {
+                close(fd);
+            }
+            if let Some(fd) = output {
+                close(fd);
+            }
+            for &pid in &children[..started] {
+                let mut status = 0;
+                let _ = waitpid(pid, &mut status);
+                println_to(
+                    1,
+                    format_args!("[shell] cancelled child={} exit={}", pid, status),
+                );
+            }
+            println_to(
+                2,
+                format_args!(
+                    "[shell] fork stage {} failed={} ({})",
+                    index,
+                    child,
+                    errno_name(child)
+                ),
+            );
+            return child;
+        }
+        if child == 0 {
+            run_pipeline_child(index, stages, pipeline, &data_pipes, gate, input, output);
+        }
+        children[started] = child as usize;
+        started += 1;
+    }
+
+    close(gate[0]);
+    close_pipeline_fds(&data_pipes, stages.saturating_sub(1), None, None);
+    if let Some(fd) = input {
+        close(fd);
+    }
+    if let Some(fd) = output {
+        close(fd);
+    }
+    let permits = [1u8; 4];
+    let sent = write_all(gate[1], &permits[..started]);
+    close(gate[1]);
+    if let Err(error) = sent {
+        println_to(
+            2,
+            format_args!("[shell] startup gate failed={}", error.errno),
+        );
+    }
+
+    let mut final_status = 0;
+    for (index, &pid) in children[..started].iter().enumerate() {
+        let mut status = 0;
+        let result = waitpid(pid, &mut status);
+        if result < 0 {
+            println_to(
+                2,
+                format_args!("[shell] wait child={} failed={}", pid, result),
+            );
+            final_status = result as i32;
+        } else {
+            println_to(
+                1,
+                format_args!("[shell] stage={} child={} exit={}", index, pid, status),
+            );
+            if index + 1 == started {
+                final_status = status;
+            }
+        }
+    }
+    final_status as isize
+}
+
+fn close_pipeline_fds(
+    pipes: &[[usize; 2]; 3],
+    count: usize,
+    gate: Option<[usize; 2]>,
+    extra: Option<usize>,
+) {
+    for pair in &pipes[..count] {
+        close(pair[0]);
+        close(pair[1]);
+    }
+    if let Some(pair) = gate {
+        close(pair[0]);
+        close(pair[1]);
+    }
+    if let Some(fd) = extra {
+        close(fd);
+    }
+}
+
+fn run_pipeline_child(
+    index: usize,
+    stages: usize,
+    pipeline: &learning_core::pipeline::Pipeline,
+    pipes: &[[usize; 2]; 3],
+    gate: [usize; 2],
+    input: Option<usize>,
+    output: Option<usize>,
+) -> ! {
+    close(gate[1]);
+    let mut permit = [0u8; 1];
+    if read(gate[0], &mut permit) != 1 {
+        exit(125);
+    }
+    close(gate[0]);
+
+    let stage = pipeline.stage(index).unwrap();
+    let input_fd = if index == 0 {
+        input
+    } else {
+        Some(pipes[index - 1][0])
+    };
+    let output_fd = if index + 1 == stages {
+        output
+    } else {
+        Some(pipes[index][1])
+    };
+    if let Some(fd) = input_fd {
+        if dup2(fd, 0) != 0 {
+            println_to(2, format_args!("[shell] stdin setup failed"));
+            exit(126);
+        }
+    }
+    if let Some(fd) = output_fd {
+        if dup2(fd, 1) != 1 {
+            println_to(2, format_args!("[shell] stdout setup failed"));
+            exit(126);
+        }
+    }
+    for fd in 3..16 {
+        close(fd);
+    }
+    let args = stage.command.args();
+    let result = execv(&args[..stage.command.len()]);
+    println_to(
+        2,
+        format_args!("[shell] exec failed={} ({})", result, errno_name(result)),
+    );
+    exit(127)
 }
 #[macro_export]
 macro_rules! print { ($($a:tt)*) => { $crate::print(format_args!($($a)*)) }; }

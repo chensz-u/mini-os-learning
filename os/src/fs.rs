@@ -13,8 +13,9 @@ const BLOCKS: usize = 65536;
 const FILE_LIMIT: usize = 1024 * 1024;
 const TOTAL_LIMIT: usize = 24 * FILE_LIMIT;
 const ENTRY_LIMIT: usize = 64;
-const CREATE: usize = 512;
-const TRUNCATE: usize = 1024;
+const CREATE: usize = mini_abi::OPEN_CREATE;
+const TRUNCATE: usize = mini_abi::OPEN_TRUNCATE;
+const APPEND: usize = mini_abi::OPEN_APPEND;
 
 static ROOT: Mutex<Option<Arc<Inode>>> = Mutex::new(None);
 
@@ -212,6 +213,7 @@ pub struct OpenFile {
     pub offset: usize,
     pub readable: bool,
     pub writable: bool,
+    append: bool,
 }
 
 pub fn open(name: &str, flags: usize) -> Result<OpenFile, isize> {
@@ -220,8 +222,8 @@ pub fn open(name: &str, flags: usize) -> Result<OpenFile, isize> {
     let writable = mode == 1 || mode == 2;
     if !valid_name(name)
         || mode == 3
-        || flags & !(3 | CREATE | TRUNCATE) != 0
-        || flags & TRUNCATE != 0 && !writable
+        || flags & !(3 | CREATE | TRUNCATE | APPEND) != 0
+        || flags & (TRUNCATE | APPEND) != 0 && !writable
     {
         return Err(mini_abi::EINVAL);
     }
@@ -244,12 +246,16 @@ pub fn open(name: &str, flags: usize) -> Result<OpenFile, isize> {
         offset: 0,
         readable,
         writable,
+        append: flags & APPEND != 0,
     })
 }
 
 impl OpenFile {
     pub fn readable(&self) -> bool {
         self.readable
+    }
+    pub fn writable(&self) -> bool {
+        self.writable
     }
     pub fn read(&mut self, bytes: &mut [u8]) -> Result<usize, isize> {
         if !self.readable {
@@ -265,6 +271,9 @@ impl OpenFile {
     pub fn write(&mut self, bytes: &[u8]) -> Result<usize, isize> {
         if !self.writable {
             return Err(mini_abi::EBADF);
+        }
+        if self.append {
+            self.offset = self.inode.size();
         }
         let end = self
             .offset
