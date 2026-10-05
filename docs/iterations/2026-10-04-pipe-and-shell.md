@@ -45,7 +45,7 @@ T33 的第一次测试假定成功重试后缩堆会删除空的中间页表，�
 
 ## 证据与磁盘状态
 
-- [最终完整运行结果、原始日志及每次启动 JSON](../../.codex/pipe-and-shell-2026-10-04/full-default-suite-verified/results.json)；[T34 两阶段元数据](../../.codex/pipe-and-shell-2026-10-04/full-default-suite-verified/T34.run.json)；[普通 Shell 原始运行记录](../../.codex/pipe-and-shell-2026-10-04/normal-shell-final/normal-shell.run.json)。
+- 本地证据（不随 Git 仓库分发）：`.codex/pipe-and-shell-2026-10-04/full-default-suite-verified/results.json` 保存完整结果，同行目录保存原始日志和每次启动 JSON；其中 `T34.run.json` 保存两阶段元数据。普通 Shell 原始运行记录为 `.codex/pipe-and-shell-2026-10-04/normal-shell-final/normal-shell.run.json`。这些是工作副本中的证据入口，干净检出后应重新运行测试获取自己的日志。
 - 源码仍未提交，branch=`feat/v04`、HEAD=`5eccb70fae7d69d6210c44af3b42d2e3f6fddfb7`。运行关联的代码/测试源码摘要为 `3c44b22b218520c81535321481869dca6665b0c70acb68a02bca0163cbb5827b`；最终工作区文件清单与 tracked diff SHA 在 `.codex/pipe-and-shell-2026-10-04/source-final-manifest.json`。
 - v0.4 工作区 `build/fs.img` 开始与结束均不存在；主仓库手动镜像始终为 SHA256 `05e3470688980223d43a202ef893a7c06d26005d7b212945b6825c11676d465d`。本轮只创建 `build/test-*.img` 独立镜像，没有 push、commit、PR、发布或远程改动。
 
