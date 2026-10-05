@@ -13,8 +13,9 @@ fn main() {
     println!("cargo:rerun-if-changed=../build/apps.rs");
     let case = env::var("MINI_OS_CASE").unwrap_or_else(|_| "T01".into());
     println!("cargo:rustc-check-cfg=cfg(timer_probe)");
-    // Keep lesson/test observation, but do not interrupt normal Shell echo.
-    if case != "shell" {
+    // Shell acceptance also needs uninterrupted command/result records.
+    // Other lesson/test builds retain their timer observation.
+    if !matches!(case.as_str(), "shell" | "T34") {
         println!("cargo:rustc-cfg=timer_probe");
     }
     println!("cargo:rustc-check-cfg=cfg(test_hooks)");

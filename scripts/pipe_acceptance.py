@@ -249,6 +249,7 @@ def verify(case, text, rules):
         _once(text, "USER pipe failure paths=fd-capacity,cow,cross-page,ENOMEM,pool,startup-gate resources=restored frames=" + final[0][0] + " heap=" + final[0][1])
         _once(text, "RESULT T33 complete")
     elif case == "T34":
+        assert "[timer] tick=" not in text, "T34: Shell emitted verbose timer diagnostics"
         phase = rules.get("phase")
         _once(text, "RESULT T34 session-complete")
         if phase == "write-and-shell":

@@ -65,3 +65,9 @@ env PATH=/root/.cargo/bin:/usr/bin:/bin CARGO_BUILD_JOBS=1 \
 改进工作区 `build/fs.img` 开始和结束均不存在；主仓库手动镜像开始和结束 SHA256 均为 `05e3470688980223d43a202ef893a7c06d26005d7b212945b6825c11676d465d`。所有实际运行使用测试入口或证据目录中的独立镜像。
 
 本轮只改变诊断打印条件，因此执行相关定向回归，没有重新执行全部 36 场景、升级测试或性能矩阵。普通清单、磁盘升级和内存算法均未改动，不以历史通过冒充本轮验证。真实硬件、所有异步输入时序和其他未修改诊断的交错未验证；没有扩大为日志框架或新功能。
+
+## 后续 GitHub 集成补充（同日）
+
+用户随后授权上传合并。PR #2 的完整 CI 在 T34 实际复现同类假失败：quoted argv 结果正确、argvcheck exit=0，但 tick=3 插入 task exit 与 Shell stage exit 之间。原始失败保存在 `.codex/github-pipe-shell-integration-2026-10-05/ci-second-artifacts/tests/logs/T34-boot1.log`；不能据此认定 argv、内存或管道故障。
+
+集成时将 `timer_probe` 的静默范围最小扩为 `shell` 和 `T34`。T34 不要求 timer 标记，保留全部原有精确结果和退出链断言，并新增明确拒绝 timer 跟踪的合同；其写入与重启两个阶段的正式负例先 RED 两项失败，再 GREEN。其他课程/测试（包括 T07/T17/T29）仍保持原诊断。这是前述本地完成之后的有证据补充，不把第一次局部验收改写成当时已经覆盖 T34。集成定向运行、最终完整 CI 与合并状态以 PR #2、CI 和本地集成证据为准。

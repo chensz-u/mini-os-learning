@@ -373,6 +373,9 @@ original[task] cat exit=0
 """
         pipe_acceptance.verify("T34", first, {"phase": "write-and-shell"})
         pipe_acceptance.verify("T34", second, {"phase": "read-after-restart"})
+        for text, phase in [(first, "write-and-shell"), (second, "read-after-restart")]:
+            with self.subTest(phase=phase), self.assertRaisesRegex(AssertionError, "timer"):
+                pipe_acceptance.verify("T34", text + "[timer] tick=3\n", {"phase": phase})
         with self.assertRaises(AssertionError):
             pipe_acceptance.verify("T34", second.replace("AabcXYZ", "AabcXY"), {"phase": "read-after-restart"})
         for bad in [
