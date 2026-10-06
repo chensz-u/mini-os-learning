@@ -487,6 +487,15 @@ RESULT shell session-complete
             with self.assertRaises(AssertionError):
                 memory_shell_acceptance.verify(bad, NORMAL_FILE_PROGRAMS)
 
+
+class DirectoryShellContractTests(unittest.TestCase):
+    def test_t12_help_expectation_matches_normal_shell_commands(self):
+        source = (runner.ROOT / "user/src/bin/shell.rs").read_text()
+        line = next(line for line in source.splitlines() if 'println!("help history' in line)
+        help_text = line.split('println!("', 1)[1].split('");', 1)[0]
+        rules = json.loads((runner.ROOT / "tests/cases.json").read_text())["T12"]
+        self.assertEqual(rules["ordered"][1], help_text)
+
 class HarnessTests(unittest.TestCase):
     def test_fd_resource_and_phase_evidence(self):
         rules, text = fd_evidence(1)
@@ -507,7 +516,7 @@ class HarnessTests(unittest.TestCase):
 
     def test_file_probes_reject_manual_run_before_launch(self):
         for case in ["T15", "T16", "T18", "T19", "T20", "T21", "T22", "T29",
-                     "T30", "T31", "T32", "T33", "T34", "T35"]:
+                     "T30", "T31", "T32", "T33", "T34", "T35", "T36", "T37", "T38", "T39", "T40", "T41"]:
             with self.subTest(case=case), patch.object(sys, "argv", ["run.py", case]), \
                     patch("subprocess.run") as launch:
                 with self.assertRaises(SystemExit) as stopped:
@@ -517,7 +526,7 @@ class HarnessTests(unittest.TestCase):
 
     def test_fd_probe_rejects_debug_before_launch(self):
         for case in ["T18", "T19", "T20", "T21", "T22", "T29",
-                     "T30", "T31", "T32", "T33", "T34", "T35"]:
+                     "T30", "T31", "T32", "T33", "T34", "T35", "T36", "T37", "T38", "T39", "T40", "T41"]:
             with self.subTest(case=case), patch.object(sys, "argv", ["run.py", case, "--debug"]), patch("subprocess.run") as launch:
                 with self.assertRaises(SystemExit) as stopped:
                     runpy.run_path(str(runner.ROOT / "scripts/run.py"), run_name="__main__")

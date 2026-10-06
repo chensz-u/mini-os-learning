@@ -215,14 +215,14 @@
       "max_tasks=8",
       "[shell] exec failed=-22 (EINVAL)",
       "[shell] exec failed=-2 (ENOENT)",
-      "\u4f60\u597d world[task] cat exit=0",
+      "你好 world[task] cat exit=0",
       "[writefile] empty.txt bytes=0",
-      "\u4f60\u4e16\u754c[task] cat exit=0",
-      "\n14 writefile empty.txt ''\n15 writefile edited.txt \"\u4f60\u4e16\u754c\"\n16 cat edited.txt\n17 fscheck\n18 capacity\n19 ls\n20 ps\n21 free\n"
+      "你世界[task] cat exit=0",
+      "\n14 writefile empty.txt ''\n15 writefile edited.txt \"你世界\"\n16 cat edited.txt\n17 fscheck\n18 capacity\n19 ls\n20 ps\n21 free\n"
     ],
     "ordered": [
       "mini-os> help",
-      "help history shutdown; ls ps free; cat [file] | upper | wc; < input, > truncate, >> append",
+      "help history shutdown; cd [PATH]; pwd; ls [PATH] ps free df; mkdir PATH...; rmdir PATH...; rm NAME...; cat [file] | upper | wc; < input, > truncate, >> append",
       "USER hello sum=30",
       "[fault] fault",
       "USER hello sum=30",
@@ -237,7 +237,7 @@
       "KERNEL PANIC"
     ],
     "timeout": 40,
-    "stdin": "help\n\nhello\nsum 10 20\nsum nope 20\nsum 9223372036854775807 1\nsum\ncat missing.txt\nwritefile note.txt hello\ncat note.txt\nwritefile quote.txt 'hello quoted world'\ncat quote.txt\nwritefile utf8.txt \"\u4f60\u597d world\"\ncat utf8.txt\nwritefile empty.txt ''\nwritefile edited.txt \"\u4f60\u597d\b\u4e16\u754c\"\ncat edited.txt\nfscheck\ncapacity\nls\nps\nfree\nhistory\nhello\u001b[A\nwritefile 'unterminated\nsum 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16\nbadelf\ndata.txt\nunknown\nfault\nhello\nsum 10 21\b0\n{long_line}\nhelp\nshutdown\n"
+    "stdin": "help\n\nhello\nsum 10 20\nsum nope 20\nsum 9223372036854775807 1\nsum\ncat missing.txt\nwritefile note.txt hello\ncat note.txt\nwritefile quote.txt 'hello quoted world'\ncat quote.txt\nwritefile utf8.txt \"你好 world\"\ncat utf8.txt\nwritefile empty.txt ''\nwritefile edited.txt \"你好\b世界\"\ncat edited.txt\nfscheck\ncapacity\nls\nps\nfree\nhistory\nhello\u001b[A\nwritefile 'unterminated\nsum 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16\nbadelf\ndata.txt\nunknown\nfault\nhello\nsum 10 21\b0\n{long_line}\nhelp\nshutdown\n"
   },
   "T13": {
     "required": [
@@ -521,57 +521,186 @@
     "timeout": 30
   },
   "T30": {
-    "required": ["RESULT T30 complete"],
-    "forbidden": ["USER PANIC", "KERNEL PANIC", "[kfault]"],
+    "required": [
+      "RESULT T30 complete"
+    ],
+    "forbidden": [
+      "USER PANIC",
+      "KERNEL PANIC",
+      "[kfault]"
+    ],
     "timeout": 30
   },
   "T31": {
-    "required": ["RESULT T31 complete"],
-    "forbidden": ["USER PANIC", "KERNEL PANIC", "[kfault]"],
+    "required": [
+      "RESULT T31 complete"
+    ],
+    "forbidden": [
+      "USER PANIC",
+      "KERNEL PANIC",
+      "[kfault]"
+    ],
     "timeout": 90
   },
   "T32": {
-    "required": ["RESULT T32 complete"],
-    "forbidden": ["USER PANIC", "KERNEL PANIC", "[kfault]"],
+    "required": [
+      "RESULT T32 complete"
+    ],
+    "forbidden": [
+      "USER PANIC",
+      "KERNEL PANIC",
+      "[kfault]"
+    ],
     "timeout": 300
   },
   "T33": {
-    "required": ["RESULT T33 complete"],
-    "forbidden": ["USER PANIC", "KERNEL PANIC", "[kfault]"],
+    "required": [
+      "RESULT T33 complete"
+    ],
+    "forbidden": [
+      "USER PANIC",
+      "KERNEL PANIC",
+      "[kfault]"
+    ],
     "timeout": 90
   },
   "T34": {
-  "required": [
-    "[shell] user mode ready",
-    "RESULT T34 session-complete"
-  ],
-  "forbidden": [
-    "USER PANIC",
-    "KERNEL PANIC",
-    "[kfault]"
-  ],
-  "timeout": 90,
-  "boots": [
-    {
-      "phase": "write-and-shell",
-      "stdin": "argvcheck alpha beta\nargvcheck 'a | b > c' '' '你好' 'x\\y'\nwritefile review-big0.txt 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'\ncat review-big0.txt | cat > review-big1.txt\ncat review-big0.txt | cat >> review-big1.txt\ncat review-big1.txt | cat > review-big2.txt\ncat review-big1.txt | cat >> review-big2.txt\ncat review-big2.txt | cat > review-big3.txt\ncat review-big2.txt | cat >> review-big3.txt\ncat review-big3.txt | cat > review-big4.txt\ncat review-big3.txt | cat >> review-big4.txt\ncat review-big4.txt | cat > review-big5.txt\ncat review-big4.txt | cat >> review-big5.txt\ncat review-big5.txt | cat > review-big6.txt\ncat review-big5.txt | cat >> review-big6.txt\ncat review-big6.txt | cat > review-big7.txt\ncat review-big6.txt | cat >> review-big7.txt\ncat review-big7.txt | cat > review-big8.txt\ncat review-big7.txt | cat >> review-big8.txt\ncat review-big8.txt | cat > review-big9.txt\ncat review-big8.txt | cat >> review-big9.txt\ncat review-big9.txt | wc > review-count.txt\ncat review-count.txt\ncat review-big9.txt | wc | definitely-missing\nwritefile source.txt abcXYZ\nwritefile keep.txt original\ncat<source.txt|upper|wc>count.txt\ncat source.txt>copy.txt\nwritefile append.txt A\ncat source.txt>>append.txt\nwritefile weird.txt 'a|b > c'\nwritefile utf8.txt '你好'\nwritefile empty.txt ''\ncat count.txt\ncat copy.txt\ncat append.txt\ncat weird.txt\ncat utf8.txt\ncat<source.txt|wc>keep.txt|upper\ndefinitely-missing\ncat missing.txt\nsum nope 1\nhelp\nshutdown\n",
-      "required": [
-        "[shell] syntax error: OutputNotLast",
-        "[shell] exec failed=-2 (ENOENT)",
-        "cat: open failed=-2",
-        "sum: invalid integer"
-      ]
-    },
-    {
-      "phase": "read-after-restart",
-      "stdin": "cat count.txt\ncat review-count.txt\ncat append.txt\ncat keep.txt\nshutdown\n",
-      "required": []
-    }
-  ]
-},
+    "required": [
+      "[shell] user mode ready",
+      "RESULT T34 session-complete"
+    ],
+    "forbidden": [
+      "USER PANIC",
+      "KERNEL PANIC",
+      "[kfault]"
+    ],
+    "timeout": 90,
+    "boots": [
+      {
+        "phase": "write-and-shell",
+        "stdin": "argvcheck alpha beta\nargvcheck 'a | b > c' '' '你好' 'x\\y'\nwritefile review-big0.txt 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'\ncat review-big0.txt | cat > review-big1.txt\ncat review-big0.txt | cat >> review-big1.txt\ncat review-big1.txt | cat > review-big2.txt\ncat review-big1.txt | cat >> review-big2.txt\ncat review-big2.txt | cat > review-big3.txt\ncat review-big2.txt | cat >> review-big3.txt\ncat review-big3.txt | cat > review-big4.txt\ncat review-big3.txt | cat >> review-big4.txt\ncat review-big4.txt | cat > review-big5.txt\ncat review-big4.txt | cat >> review-big5.txt\ncat review-big5.txt | cat > review-big6.txt\ncat review-big5.txt | cat >> review-big6.txt\ncat review-big6.txt | cat > review-big7.txt\ncat review-big6.txt | cat >> review-big7.txt\ncat review-big7.txt | cat > review-big8.txt\ncat review-big7.txt | cat >> review-big8.txt\ncat review-big8.txt | cat > review-big9.txt\ncat review-big8.txt | cat >> review-big9.txt\ncat review-big9.txt | wc > review-count.txt\ncat review-count.txt\ncat review-big9.txt | wc | definitely-missing\nwritefile source.txt abcXYZ\nwritefile keep.txt original\ncat<source.txt|upper|wc>count.txt\ncat source.txt>copy.txt\nwritefile append.txt A\ncat source.txt>>append.txt\nwritefile weird.txt 'a|b > c'\nwritefile utf8.txt '你好'\nwritefile empty.txt ''\ncat count.txt\ncat copy.txt\ncat append.txt\ncat weird.txt\ncat utf8.txt\ncat<source.txt|wc>keep.txt|upper\ndefinitely-missing\ncat missing.txt\nsum nope 1\nhelp\nshutdown\n",
+        "required": [
+          "[shell] syntax error: OutputNotLast",
+          "[shell] exec failed=-2 (ENOENT)",
+          "cat: open failed=-2",
+          "sum: invalid integer"
+        ]
+      },
+      {
+        "phase": "read-after-restart",
+        "stdin": "cat count.txt\ncat review-count.txt\ncat append.txt\ncat keep.txt\nshutdown\n",
+        "required": []
+      }
+    ]
+  },
   "T35": {
-    "required": ["RESULT T35 complete"],
-    "forbidden": ["USER PANIC", "KERNEL PANIC", "[kfault]"],
+    "required": [
+      "RESULT T35 complete"
+    ],
+    "forbidden": [
+      "USER PANIC",
+      "KERNEL PANIC",
+      "[kfault]"
+    ],
     "timeout": 120
+  },
+  "T36": {
+    "required": [
+      "USER unlink complete groups=ABC",
+      "RESULT T36 complete"
+    ],
+    "forbidden": [
+      "USER PANIC",
+      "KERNEL PANIC",
+      "[kfault]"
+    ],
+    "timeout": 120
+  },
+  "T37": {
+    "required": [
+      "USER unlinkspace complete rounds=100",
+      "RESULT T37 complete"
+    ],
+    "forbidden": [
+      "USER PANIC",
+      "KERNEL PANIC",
+      "[kfault]"
+    ],
+    "timeout": 1800
+  },
+  "T38": {
+    "required": [],
+    "forbidden": [
+      "USER PANIC",
+      "KERNEL PANIC",
+      "[kfault]"
+    ],
+    "timeout": 120,
+    "boots": [
+      {
+        "phase": "write-and-shutdown",
+        "stdin": "",
+        "required": [
+          "RESULT T38 session-complete"
+        ]
+      },
+      {
+        "phase": "read-after-restart",
+        "stdin": "",
+        "required": [
+          "USER unlinkverify actual",
+          "RESULT T38 complete"
+        ]
+      }
+    ]
+  },
+  "T39": {
+    "required": [
+      "USER directory complete groups=ABC",
+      "RESULT T39 complete"
+    ],
+    "forbidden": [
+      "USER PANIC",
+      "KERNEL PANIC",
+      "[kfault]"
+    ],
+    "timeout": 180
+  },
+  "T40": {
+    "required": [
+      "USER directoryspace complete rounds=100",
+      "RESULT T40 complete"
+    ],
+    "forbidden": [
+      "USER PANIC",
+      "KERNEL PANIC",
+      "[kfault]"
+    ],
+    "timeout": 2100
+  },
+  "T41": {
+    "required": [],
+    "forbidden": [
+      "USER PANIC",
+      "KERNEL PANIC",
+      "[kfault]"
+    ],
+    "timeout": 120,
+    "boots": [
+      {
+        "phase": "write-and-shutdown",
+        "stdin": "",
+        "required": [
+          "RESULT T41 session-complete"
+        ]
+      },
+      {
+        "phase": "read-after-restart",
+        "stdin": "",
+        "required": [
+          "RESULT T41 complete"
+        ]
+      }
+    ]
   }
 }

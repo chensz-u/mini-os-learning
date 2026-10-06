@@ -103,6 +103,162 @@ fn update_refuses_data_name_collision_without_changing_image() {
     assert_eq!(fs::read(tmp.image()).unwrap(), before);
 }
 
+fn tree(image: &Path, mode: &str) -> Output {
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", "image_tree_helper", "--nocapture"])
+        .env("TREE_TEST_IMAGE", image)
+        .env("TREE_TEST_MODE", mode)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output
+}
+
+#[test]
+fn update_counts_names_and_regular_bytes_across_the_entire_tree() {
+    for mode in ["entries", "bytes", "oversize", "depth"] {
+        let tmp = Scratch::new(&format!("tree-{mode}"));
+        tree(&tmp.image(), mode);
+        fs::write(tmp.apps().join("newapp"), b"\x7fELFnew").unwrap();
+        let before = fs::read(tmp.image()).unwrap();
+        let output = pack(&tmp.image(), &tmp.apps(), &["--update"]);
+        assert!(
+            !output.status.success(),
+            "whole-tree {mode} quota must reject update"
+        );
+        assert_eq!(fs::read(tmp.image()).unwrap(), before);
+    }
+}
+
+#[test]
+fn update_preserves_nested_data_parent_ids_and_directory_type() {
+    let tmp = Scratch::new("tree-preserve");
+    tree(&tmp.image(), "create");
+    let read = || {
+        String::from_utf8(tree(&tmp.image(), "read").stdout)
+            .unwrap()
+            .lines()
+            .find_map(|line| line.find("TREE_IDS=").map(|start| &line[start..]))
+            .unwrap()
+            .to_owned()
+    };
+    let before = read();
+    fs::write(tmp.apps().join("hello"), b"\x7fELFreplacement").unwrap();
+    assert!(pack(&tmp.image(), &tmp.apps(), &["--update"])
+        .status
+        .success());
+    let after = read();
+    assert_eq!(after, before);
+    assert!(after.contains("TREE_DATA=student nested bytes"));
+}
+
+#[test]
+fn update_at_exact_global_quotas_excludes_directory_metadata() {
+    for mode in ["entries", "bytes", "depth8"] {
+        let tmp = Scratch::new(&format!("tree-limit-{mode}"));
+        tree(&tmp.image(), mode);
+        // Same length replacement changes neither global names nor logical bytes.
+        fs::write(tmp.apps().join("hello"), b"\x7fELFnew").unwrap();
+        let output = pack(&tmp.image(), &tmp.apps(), &["--update"]);
+        assert!(
+            output.status.success(),
+            "exact {mode} quota: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
+fn update_rejects_app_name_clash_with_root_directory_atomically() {
+    let tmp = Scratch::new("tree-clash");
+    tree(&tmp.image(), "create");
+    fs::write(tmp.apps().join("work"), b"\x7fELFapp").unwrap();
+    let before = fs::read(tmp.image()).unwrap();
+    let output = pack(&tmp.image(), &tmp.apps(), &["--update"]);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("directory"));
+    assert_eq!(fs::read(tmp.image()).unwrap(), before);
+}
+
+#[test]
+#[ignore = "subprocess tree fixture helper"]
+fn image_tree_helper() {
+    let image = std::env::var("TREE_TEST_IMAGE").unwrap();
+    let mode = std::env::var("TREE_TEST_MODE").unwrap();
+    let disk: Arc<dyn BlockDevice> = Arc::new(Image(Mutex::new(
+        File::options().read(true).write(true).open(image).unwrap(),
+    )));
+    let filesystem = EasyFileSystem::open(disk);
+    let root = EasyFileSystem::root_inode(&filesystem);
+    if mode == "read" {
+        let work = root.find("work").unwrap();
+        let sub = work.find("sub").unwrap();
+        assert!(work.is_dir() && sub.is_dir());
+        assert_eq!(work.parent_id(), Ok(0));
+        assert_eq!(sub.parent_id(), Ok(work.inode_id()));
+        let note = sub.find("note").unwrap();
+        let mut bytes = vec![0; note.size()];
+        note.read_at(0, &mut bytes);
+        println!(
+            "TREE_IDS={},{},{};TREE_DATA={}",
+            work.inode_id(),
+            sub.inode_id(),
+            note.inode_id(),
+            String::from_utf8_lossy(&bytes)
+        );
+    } else {
+        let work = root.mkdir_checked("work").unwrap();
+        match mode.as_str() {
+            "create" => {
+                let sub = work.mkdir_checked("sub").unwrap();
+                sub.create_checked("note")
+                    .unwrap()
+                    .try_write_at(0, b"student nested bytes")
+                    .unwrap();
+            }
+            "entries" => {
+                for index in 0..61 {
+                    work.create_checked(&format!("n{index}")).unwrap();
+                }
+            }
+            "bytes" => {
+                let app = root.find("hello").unwrap().size();
+                for index in 0..24 {
+                    let size = 1024 * 1024 - if index == 23 { app } else { 0 };
+                    work.create_checked(&format!("n{index}"))
+                        .unwrap()
+                        .try_write_at(0, &vec![0x5a; size])
+                        .unwrap();
+                }
+            }
+            "oversize" => {
+                work.create_checked("large")
+                    .unwrap()
+                    .try_write_at(0, &vec![0x33; 1024 * 1024 + 1])
+                    .unwrap();
+            }
+            "depth" => {
+                let mut dir = work;
+                for _ in 0..8 {
+                    dir = dir.mkdir_checked("deep").unwrap();
+                }
+            }
+            "depth8" => {
+                let mut dir = work;
+                for _ in 0..7 {
+                    dir = dir.mkdir_checked("deep").unwrap();
+                }
+            }
+            _ => panic!("unknown tree fixture"),
+        }
+        block_cache_sync_all();
+    }
+}
+
 #[test]
 fn update_refuses_invalid_inputs_layout_and_option_combinations() {
     let tmp = Scratch::new("invalid");

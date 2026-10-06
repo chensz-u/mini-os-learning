@@ -10,4 +10,7 @@ Local changes:
 - Export `block_cache_sync_all` so kernel shutdown and the host packer can explicitly flush dirty blocks.
 - Add `Inode::size()` to check file and aggregate capacity limits before upstream allocation, which uses `unwrap` on a full bitmap.
 
-The upstream allocator is not a recoverable disk-full implementation. The wrapper and packer therefore restrict each file to 1 MiB, the root to 64 entries, and aggregate logical file data to 24 MiB on a fixed 32 MiB image. There are no subdirectories, delete, rename, journaling, or crash-recovery guarantees.
+- 2026-10-05: add checked inode/data/index allocation with preparation rollback, bounded bitmap accounting, directory tombstone reuse, name detachment and explicit last-owner inode reclamation. Legacy disk layouts remain unchanged. Kernel and packer use checked calls; old compatibility allocation methods remain for fresh-filesystem initialization.
+- Key the shared block cache by device identity and block number, after a host test reproduced cross-device cache contamination.
+
+The MiniOS wrapper retains a 1 MiB file limit, 64 visible root entries and 24 MiB logical quota on its fixed 32 MiB image. Deleted-open files remain charged until their last open object disappears. Root-directory high-water blocks are retained and counted. No subdirectories, hardlinks, rename, journaling, crash recovery, global allocator OOM recovery or recoverable device-I/O API are claimed. These are local GPL-3.0 changes to the attributed upstream implementation, not a separately invented filesystem.

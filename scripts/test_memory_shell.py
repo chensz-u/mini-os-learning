@@ -14,6 +14,9 @@ def main():
     assert manifest == list(NORMAL_FILE_PROGRAMS)
     symbols = subprocess.check_output(["riscv64-linux-gnu-nm", "-C", str(ROOT / "build/kernel.elf")], text=True)
     assert "frame_audit" not in symbols and "test_hooks" not in symbols and "test_control" not in symbols
+    assert not any(s in symbols for s in ["test_reclaims", "RECLAIMS", "OpenFile::test_info"])
+    assert not any(s in symbols for s in ["directory_probe", "allocation_failure"]), "directory test controls leaked into normal kernel"
+    assert not {"directorycheck","directory_exec","directoryspace","directoryshutdown","directoryverify"} & set(manifest)
     assert "active_count" not in symbols and "cancel_test_owner" not in symbols
     assert not any(s in symbols for s in ['protection_probe','SWITCH_ENTRIES','register_start','register_probe'])
     assert not {'vmprotect','regcheck','reg_exec'} & set(manifest)

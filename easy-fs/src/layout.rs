@@ -235,78 +235,51 @@ impl DiskInode {
             });
     }
 
-    /// Clear size to zero and return blocks that should be deallocated.
-    /// We will clear the block contents to zero later.
-    pub fn clear_size(&mut self, block_device: &Arc<dyn BlockDevice>) -> Vec<u32> {
-        let mut v: Vec<u32> = Vec::new();
-        let mut data_blocks = self.data_blocks() as usize;
+    /// Visit and release allocated data/index blocks without a heap vector.
+    pub fn clear_with(&mut self, device: &Arc<dyn BlockDevice>, mut release: impl FnMut(u32)) {
+        let count = self.data_blocks() as usize;
+        for block in self.direct.iter().take(count.min(INODE_DIRECT_COUNT)) {
+            release(*block);
+        }
+        if count > INODE_DIRECT_COUNT {
+            let entries = get_block_cache(self.indirect1 as usize, device.clone())
+                .lock()
+                .read(0, |b: &IndirectBlock| *b);
+            for block in entries
+                .iter()
+                .take((count - INODE_DIRECT_COUNT).min(INODE_INDIRECT1_COUNT))
+            {
+                release(*block);
+            }
+            release(self.indirect1);
+        }
+        if count > INDIRECT1_BOUND {
+            let remaining = count - INDIRECT1_BOUND;
+            let outer = get_block_cache(self.indirect2 as usize, device.clone())
+                .lock()
+                .read(0, |b: &IndirectBlock| *b);
+            for (i, block) in outer
+                .iter()
+                .take((remaining + INODE_INDIRECT1_COUNT - 1) / INODE_INDIRECT1_COUNT)
+                .enumerate()
+            {
+                let inner = get_block_cache(*block as usize, device.clone())
+                    .lock()
+                    .read(0, |b: &IndirectBlock| *b);
+                for data in inner
+                    .iter()
+                    .take((remaining - i * INODE_INDIRECT1_COUNT).min(INODE_INDIRECT1_COUNT))
+                {
+                    release(*data);
+                }
+                release(*block);
+            }
+            release(self.indirect2);
+        }
         self.size = 0;
-        let mut current_blocks = 0usize;
-        // direct
-        while current_blocks < data_blocks.min(INODE_DIRECT_COUNT) {
-            v.push(self.direct[current_blocks]);
-            self.direct[current_blocks] = 0;
-            current_blocks += 1;
-        }
-        // indirect1 block
-        if data_blocks > INODE_DIRECT_COUNT {
-            v.push(self.indirect1);
-            data_blocks -= INODE_DIRECT_COUNT;
-            current_blocks = 0;
-        } else {
-            return v;
-        }
-        // indirect1
-        get_block_cache(self.indirect1 as usize, Arc::clone(block_device))
-            .lock()
-            .modify(0, |indirect1: &mut IndirectBlock| {
-                while current_blocks < data_blocks.min(INODE_INDIRECT1_COUNT) {
-                    v.push(indirect1[current_blocks]);
-                    //indirect1[current_blocks] = 0;
-                    current_blocks += 1;
-                }
-            });
+        self.direct.fill(0);
         self.indirect1 = 0;
-        // indirect2 block
-        if data_blocks > INODE_INDIRECT1_COUNT {
-            v.push(self.indirect2);
-            data_blocks -= INODE_INDIRECT1_COUNT;
-        } else {
-            return v;
-        }
-        // indirect2
-        assert!(data_blocks <= INODE_INDIRECT2_COUNT);
-        let a1 = data_blocks / INODE_INDIRECT1_COUNT;
-        let b1 = data_blocks % INODE_INDIRECT1_COUNT;
-        get_block_cache(self.indirect2 as usize, Arc::clone(block_device))
-            .lock()
-            .modify(0, |indirect2: &mut IndirectBlock| {
-                // full indirect1 blocks
-                for entry in indirect2.iter_mut().take(a1) {
-                    v.push(*entry);
-                    get_block_cache(*entry as usize, Arc::clone(block_device))
-                        .lock()
-                        .modify(0, |indirect1: &mut IndirectBlock| {
-                            for entry in indirect1.iter() {
-                                v.push(*entry);
-                            }
-                        });
-                }
-                // last indirect1 block
-                if b1 > 0 {
-                    v.push(indirect2[a1]);
-                    get_block_cache(indirect2[a1] as usize, Arc::clone(block_device))
-                        .lock()
-                        .modify(0, |indirect1: &mut IndirectBlock| {
-                            for entry in indirect1.iter().take(b1) {
-                                v.push(*entry);
-                            }
-                        });
-                    //indirect2[a1] = 0;
-                }
-            });
         self.indirect2 = 0;
-        v
     }
     /// Read data from current disk inode
     pub fn read_at(
@@ -424,8 +397,12 @@ impl DirEntry {
     }
     /// Get name of the entry
     pub fn name(&self) -> &str {
-        let len = (0usize..).find(|i| self.name[*i] == 0).unwrap();
-        core::str::from_utf8(&self.name[..len]).unwrap()
+        let len = self
+            .name
+            .iter()
+            .position(|b| *b == 0)
+            .unwrap_or(self.name.len());
+        core::str::from_utf8(&self.name[..len]).unwrap_or("?")
     }
     /// Get inode number of the entry
     pub fn inode_number(&self) -> u32 {

@@ -1,7 +1,7 @@
 //! Offline image transaction: all mutations target a sibling copy.
 use super::{load_apps, valid_name, Image, BLOCKS, ENTRY_LIMIT, FILE_LIMIT, TOTAL_LIMIT};
-use easy_fs::{block_cache_sync_all, BlockDevice, EasyFileSystem, BLOCK_SZ};
-use std::collections::BTreeMap;
+use easy_fs::{block_cache_sync_all, BlockDevice, EasyFileSystem, Inode, BLOCK_SZ};
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -14,6 +14,74 @@ impl Drop for Temporary {
         // This exact file was exclusively created by this transaction.
         let _ = fs::remove_file(&self.0);
     }
+}
+
+// Bound both traversal work and object identity; directory bytes are physical
+// metadata rather than ordinary-file logical quota.
+fn tree_usage(root: &Inode) -> Result<(BTreeMap<String, usize>, usize, usize), String> {
+    let mut sizes = BTreeMap::new();
+    let mut bytes = 0usize;
+    let mut count = 0usize;
+    let mut visited = BTreeSet::from([0u32]);
+    let mut pending = vec![(
+        root.inode_by_id(0)
+            .map_err(|e| format!("update: root: {e:?}"))?,
+        0usize,
+    )];
+    while let Some((directory, depth)) = pending.pop() {
+        let names = directory.ls();
+        if names.len() > ENTRY_LIMIT {
+            return Err("update: tree exceeds 64 entries".into());
+        }
+        let mut local = BTreeSet::new();
+        for name in names {
+            if !valid_name(&name) || !local.insert(name.clone()) {
+                return Err("update: invalid or duplicate directory entry".into());
+            }
+            count += 1;
+            if count > ENTRY_LIMIT {
+                return Err("update: tree exceeds 64 entries".into());
+            }
+            let inode = directory
+                .find(&name)
+                .ok_or("update: missing directory inode")?;
+            let id = inode.inode_id();
+            directory
+                .inode_by_id(id)
+                .map_err(|e| format!("update: invalid inode: {e:?}"))?;
+            if !visited.insert(id) {
+                return Err("update: cyclic or multiply named inode".into());
+            }
+            if inode.is_dir() {
+                if depth >= 8 {
+                    return Err("update: directory depth exceeds 8".into());
+                }
+                if inode
+                    .parent_id()
+                    .map_err(|e| format!("update: parent: {e:?}"))?
+                    != directory.inode_id()
+                {
+                    return Err("update: inconsistent directory parent".into());
+                }
+                pending.push((inode, depth + 1));
+            } else {
+                let size = inode.size();
+                if size > FILE_LIMIT {
+                    return Err("update: file exceeds 1 MiB".into());
+                }
+                bytes = bytes
+                    .checked_add(size)
+                    .ok_or("update: file bytes overflow")?;
+                if bytes > TOTAL_LIMIT {
+                    return Err("update: existing data exceeds 24 MiB".into());
+                }
+                if depth == 0 {
+                    sizes.insert(name, size);
+                }
+            }
+        }
+    }
+    Ok((sizes, bytes, count))
 }
 
 pub fn run(image_path: &Path, app_dir: &Path) -> Result<(), String> {
@@ -64,52 +132,47 @@ pub fn run(image_path: &Path, app_dir: &Path) -> Result<(), String> {
     let device: Arc<dyn BlockDevice> = image.clone();
     let filesystem = EasyFileSystem::open(device);
     let root = EasyFileSystem::root_inode(&filesystem);
-    let mut sizes = BTreeMap::new();
-    let names = root.ls();
-    if names.len() > ENTRY_LIMIT {
-        return Err("update: directory exceeds 64 entries".into());
-    }
-    for name in &names {
-        if !valid_name(name) {
-            return Err("update: invalid directory entry".into());
-        }
-        let size = root
-            .find(name)
-            .ok_or("update: missing directory inode")?
-            .size();
-        if size > FILE_LIMIT || sizes.insert(name.clone(), size).is_some() {
-            return Err("update: oversized or duplicate file".into());
-        }
-    }
-    if sizes.values().sum::<usize>() > TOTAL_LIMIT {
-        return Err("update: existing data exceeds 24 MiB".into());
-    }
+    let (mut sizes, mut bytes_used, mut entries_used) = tree_usage(&root)?;
     // Check every replacement and the final quotas before the first mutation.
     for (name, bytes) in &files {
         if let Some(inode) = root.find(name) {
+            if inode.is_dir() {
+                return Err(format!("update refuses to overwrite directory: {name}"));
+            }
             let mut magic = [0; 4];
             if inode.read_at(0, &mut magic) != 4 || magic != *b"\x7fELF" {
                 return Err(format!("update refuses to overwrite data file: {name}"));
             }
+        } else {
+            entries_used += 1;
         }
+        bytes_used = bytes_used - sizes.get(name).copied().unwrap_or(0) + bytes.len();
         sizes.insert(name.clone(), bytes.len());
     }
-    if sizes.len() > ENTRY_LIMIT || sizes.values().sum::<usize>() > TOTAL_LIMIT {
+    if entries_used > ENTRY_LIMIT || bytes_used > TOTAL_LIMIT {
         return Err("update would exceed 64 entries or 24 MiB".into());
     }
     // Clear all replaced apps first: growing one must not exceed the budget
     // temporarily while another is about to shrink.
     for (name, _) in &files {
         if let Some(inode) = root.find(name) {
-            inode.clear();
+            inode
+                .try_clear()
+                .map_err(|e| format!("update: clear {name}: {e:?}"))?;
         }
     }
     for (name, bytes) in &files {
-        let inode = root
-            .find(name)
-            .or_else(|| root.create(name))
-            .ok_or_else(|| format!("update: cannot create {name}"))?;
-        if inode.write_at(0, bytes) != bytes.len() {
+        let inode = match root.find(name) {
+            Some(inode) => inode,
+            None => root
+                .create_checked(name)
+                .map_err(|e| format!("update: create {name}: {e:?}"))?,
+        };
+        if inode
+            .try_write_at(0, bytes)
+            .map_err(|e| format!("update: write {name}: {e:?}"))?
+            != bytes.len()
+        {
             return Err(format!("update: short write for {name}"));
         }
     }

@@ -58,6 +58,7 @@ pub unsafe fn begin(id: usize) -> bool {
         | mini_abi::WRITE
         | mini_abi::MEMINFO
         | mini_abi::VMSTAT
+        | mini_abi::STATFS
         | mini_abi::TASKINFO
         | mini_abi::READDIR
         | mini_abi::WAITPID

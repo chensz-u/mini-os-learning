@@ -96,6 +96,12 @@ def verify(case, text, rules):
     if case in ["T30", "T31", "T32", "T33", "T34", "T35"]:
         from pipe_acceptance import verify as verify_pipe
         verify_pipe(case, text, rules)
+    if case in ["T36", "T37", "T38"]:
+        from unlink_acceptance import verify as verify_unlink
+        verify_unlink(case, text, rules)
+    if case in ["T39", "T40", "T41"]:
+        from directory_acceptance import verify as verify_directory
+        verify_directory(case,text,rules)
     if "USER PANIC" in text:
         raise AssertionError(f"{case}: unexpected user panic")
     for marker in rules["required"]:
@@ -174,7 +180,17 @@ def boot(case, rules, image=None, stdin=None, suffix=""):
     started=datetime.datetime.now(datetime.timezone.utc).isoformat()
     image_path = pathlib.Path(image) if image is not None else None
     image_sha_before = sha256_file(image_path) if image_path and image_path.is_file() else None
-    proc = subprocess.Popen(command(image), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    launch_command=command(image)
+    launch_loaded=next((a.split('loader,file=',1)[1].split(',addr=',1)[0] for a in launch_command if a.startswith('loader,file=')),None)
+    launch_kernel=pathlib.Path(launch_loaded).with_suffix('.elf') if launch_loaded else None
+    launch_build=launch_kernel.parent if launch_kernel else ROOT/'build'
+    try:
+        launch_source=source_fingerprint(launch_build.parent)
+    except (OSError,subprocess.CalledProcessError):
+        launch_source={"head":None,"sha256":None,"files":[]}
+    launch_programs=user_program_manifest(launch_build,image_path)
+    launch_kernel_sha=sha256_file(launch_kernel) if launch_kernel and launch_kernel.is_file() else None
+    proc = subprocess.Popen(launch_command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     timed_out = False
     prefix = b""
     readiness_error = None
@@ -206,10 +222,7 @@ def boot(case, rules, image=None, stdin=None, suffix=""):
     build_dir = kernel.parent if kernel else ROOT / "build"
     repository = build_dir.parent
     image_sha_after = sha256_file(image_path) if image_path and image_path.is_file() else None
-    try:
-        source = source_fingerprint(repository)
-    except (OSError, subprocess.CalledProcessError):
-        source = {"head": None, "sha256": None, "files": []}
+    source = launch_source
     config = {
         "fork_mode": os.environ.get("FORK_MODE", "eager" if case in ["T16", "T19"] else "cow"),
         "mini_os_rounds": os.environ.get("MINI_OS_ROUNDS", "1000"),
@@ -217,15 +230,22 @@ def boot(case, rules, image=None, stdin=None, suffix=""):
         "mini_os_frame_limit": os.environ.get("MINI_OS_FRAME_LIMIT", "0"),
         "mini_os_frame_repeats": os.environ.get("MINI_OS_FRAME_REPEATS", "2"),
         "pipe_capacity_bytes": 1024,
+        "qemu_timeout_seconds": rules.get("timeout",15),
     }
     (logs/f"{case}{suffix}.run.json").write_text(json.dumps({
         "case":case,"phase":rules.get("phase", suffix.lstrip("-")),"command":proc.args,
         "started_utc":started,"ended_utc":datetime.datetime.now(datetime.timezone.utc).isoformat(),
-        "exit":proc.returncode,"timed_out":timed_out,"kernel_sha256":hashlib.sha256(kernel.read_bytes()).hexdigest() if kernel else None,
-        "user_programs":user_program_manifest(build_dir, image_path),
+        "exit":proc.returncode,"timed_out":timed_out,"kernel_sha256":launch_kernel_sha,
+        "user_programs":launch_programs,
         "image":image_path.name if image_path else None,"image_sha256_before":image_sha_before,
         "image_sha256_after":image_sha_after,"config":config,"source":source,
         "log_sha256":hashlib.sha256((logs/f"{case}{suffix}.log").read_bytes()).hexdigest()},indent=2))
+    # Every real launch is immutable evidence, including failures before verification.
+    attempt=logs/'attempts'/f"{case}{suffix}"/started.replace(':','-').replace('+','_')
+    attempt.mkdir(parents=True,exist_ok=False)
+    for leaf in [f"{case}{suffix}.log",f"{case}{suffix}.run.json",f"{case}{suffix}.kernel.elf"]:
+        source_file=logs/leaf
+        if source_file.is_file():shutil.copy2(source_file,attempt/leaf)
     if readiness_error:
         raise AssertionError(readiness_error)
     live = rules.get("mode") == "observed-live"
@@ -265,7 +285,7 @@ def run(case,rules):
                      counts={"USER exec child exit=23": rounds})
     build(case)
     image=None
-    if case in ["T11","T12","T13","T15","T16","T18","T19","T20","T21","T22","T29","T30","T31","T32","T33","T34","T35"]:
+    if case in ["T11","T12","T13","T15","T16","T18","T19","T20","T21","T22","T29","T30","T31","T32","T33","T34","T35","T36","T37","T38","T39","T40","T41"]:
         image=ROOT/"build"/f"test-{case}.img"
         fixtures = ["--test-fixtures"] if case in ["T11", "T12"] else []
         subprocess.run([sys.executable,str(ROOT/"scripts/fs_image.py"),"--image",str(image),"--apps","build/fs-apps","--force"] + fixtures,check=True)
@@ -280,7 +300,7 @@ def run(case,rules):
             raise AssertionError("T11: read-only restart unexpectedly changed the image")
         (ROOT/"tests/logs/T11.log").write_text("\n[host] SAME IMAGE RESTART\n".join(combined))
         (ROOT/"build/T11-persistence.json").write_text(json.dumps({"image":image.name,"sha256_after_write":hashes[0],"sha256_after_read":hashes[1]},indent=2))
-    elif case == "T34":
+    elif case in ["T34", "T38", "T41"]:
         import hashlib
         combined=[]
         hashes=[]
@@ -288,17 +308,23 @@ def run(case,rules):
             stage_rules=dict(rules,required=rules["required"]+stage["required"],phase=stage["phase"])
             combined.append(boot(case,stage_rules,image,stage["stdin"],f"-boot{index}"))
             hashes.append(hashlib.sha256(image.read_bytes()).hexdigest())
+        if case == "T38":
+            from unlink_acceptance import verify_restart
+            verify_restart(combined[0], combined[1])
+        if case == "T41":
+            from directory_acceptance import verify_restart
+            verify_restart(combined[0],combined[1])
         if hashes[0] != hashes[1]:
-            raise AssertionError("T34: read-only restart unexpectedly changed the image")
+            raise AssertionError(f"{case}: read-only restart unexpectedly changed the image")
         joined="\n[host] SAME IMAGE RESTART\n".join(combined)
-        (ROOT/"tests/logs/T34.log").write_text(joined)
-        (ROOT/"build/T34-persistence.json").write_text(json.dumps({"image":image.name,"sha256_after_write":hashes[0],"sha256_after_read":hashes[1]},indent=2))
-        boot_records = [json.loads((ROOT / "tests/logs" / f"T34-boot{index}.run.json").read_text())
+        (ROOT/f"tests/logs/{case}.log").write_text(joined)
+        (ROOT/f"build/{case}-persistence.json").write_text(json.dumps({"image":image.name,"sha256_after_write":hashes[0],"sha256_after_read":hashes[1]},indent=2))
+        boot_records = [json.loads((ROOT / "tests/logs" / f"{case}-boot{index}.run.json").read_text())
                         for index in range(1, len(rules["boots"]) + 1)]
-        (ROOT / "tests/logs/T34.run.json").write_text(json.dumps({
-            "case": "T34", "status": "passed", "phases": [stage["phase"] for stage in rules["boots"]],
-            "boots": [{"run_metadata": f"T34-boot{index}.run.json",
-                       "log": f"T34-boot{index}.log", "phase": record["phase"],
+        (ROOT / f"tests/logs/{case}.run.json").write_text(json.dumps({
+            "case": case, "status": "passed", "phases": [stage["phase"] for stage in rules["boots"]],
+            "boots": [{"run_metadata": f"{case}-boot{index}.run.json",
+                       "log": f"{case}-boot{index}.log", "phase": record["phase"],
                        "exit": record["exit"], "timed_out": record["timed_out"],
                        "kernel_sha256": record["kernel_sha256"],
                        "image_sha256_before": record["image_sha256_before"],
@@ -309,7 +335,7 @@ def run(case,rules):
             "persistence_sha256_after_each_boot": hashes,
             "started_utc": boot_records[0]["started_utc"], "ended_utc": boot_records[-1]["ended_utc"],
             "config": boot_records[0]["config"], "source": boot_records[0]["source"],
-            "log_sha256": hashlib.sha256((ROOT / "tests/logs/T34.log").read_bytes()).hexdigest()
+            "log_sha256": hashlib.sha256((ROOT / f"tests/logs/{case}.log").read_bytes()).hexdigest()
         }, indent=2))
     else:
         text=rules.get("stdin","").replace("{long_line}","x"*300)

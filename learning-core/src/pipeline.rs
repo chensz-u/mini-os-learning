@@ -3,7 +3,8 @@ use crate::command::{Command, CommandError};
 
 const MAX_LINE: usize = 255;
 const MAX_STAGES: usize = 4;
-const MAX_FILENAME: usize = 27;
+const MAX_FILENAME: usize = 255;
+const MAX_COMPONENT: usize = 27;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PipelineError {
@@ -23,6 +24,45 @@ pub enum PipelineError {
     UnsupportedOperator,
 }
 
+#[cfg(test)]
+mod directory_redirect_tests {
+    extern crate std;
+    use super::*;
+
+    #[test]
+    fn redirects_preserve_real_path_components() {
+        for path in [
+            "/work/sub/data",
+            "./data",
+            "missing/../data",
+            "file/../data",
+            "//work//sub/",
+            "/",
+            ".",
+            "..",
+        ] {
+            let line = std::format!("cat < '{}' > '{}'", path, path);
+            let pipeline = Pipeline::parse(&line).unwrap();
+            assert_eq!(pipeline.stage(0).unwrap().input(), Some(path));
+            assert_eq!(pipeline.stage(0).unwrap().output(), Some(path));
+        }
+    }
+
+    #[test]
+    fn redirection_path_storage_and_component_bounds() {
+        let component = "a".repeat(27);
+        let path = std::format!("/{}/{}", component, component);
+        let pipeline = Pipeline::parse(&std::format!("cat < {}", path)).unwrap();
+        assert_eq!(pipeline.stage(0).unwrap().input(), Some(path.as_str()));
+        for path in ["a".repeat(28), "a/b?".into(), "".into()] {
+            assert_eq!(
+                Pipeline::parse(&std::format!("cat < '{}'", path)),
+                Err(PipelineError::InvalidFilename)
+            );
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Filename {
     bytes: [u8; MAX_FILENAME],
@@ -33,11 +73,12 @@ impl Filename {
     fn parse(bytes: &[u8]) -> Result<Self, PipelineError> {
         if bytes.is_empty()
             || bytes.len() > MAX_FILENAME
-            || bytes == b"."
-            || bytes == b".."
             || !bytes
                 .iter()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(byte))
+                .all(|byte| byte.is_ascii_alphanumeric() || b"/._-".contains(byte))
+            || bytes
+                .split(|byte| *byte == b'/')
+                .any(|component| component.len() > MAX_COMPONENT)
         {
             return Err(PipelineError::InvalidFilename);
         }

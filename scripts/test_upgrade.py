@@ -90,7 +90,26 @@ def main():
         session(ROOT, image, "upgrade-empty-note",
                 "writefile note.txt ''\nfscheck\nshutdown\n",
                 ["[writefile] note.txt bytes=0", "USER zero-read badfd=-9"])
-    print("upgrade: v0.3 data retained, new apps/quotes/history verified, restart unchanged")
+        # Directory trees are new-kernel state. Do not boot the historical kernel
+        # again after this point: old-kernel/new-tree compatibility is unsupported.
+        session(ROOT, image, "upgrade-tree-create",
+                "mkdir upgrade-tree\nmkdir upgrade-tree/sub\n"
+                "writefile upgrade-tree/sub/kept preserved-tree-data\n"
+                "cd upgrade-tree/sub\npwd\ncd ..\npwd\ncd\nshutdown\n",
+                ["mkdir: created upgrade-tree", "mkdir: created upgrade-tree/sub",
+                 "/upgrade-tree/sub\n", "/upgrade-tree\n"])
+        invoke(sys.executable, "scripts/fs_image.py", "--image", str(image),
+               "--apps", "build/fs-apps", "--update")
+        tree_updated = digest(image)
+        session(ROOT, image, "upgrade-tree-restart",
+                "cd upgrade-tree/sub\npwd\ncat kept\ncd ..\npwd\nls .\ncd\n"
+                "cat upgrade.txt\ncat quoted.txt\nshutdown\n",
+                ["/upgrade-tree/sub\n", "/upgrade-tree\n", "\nsub/ 0\n",
+                 "preserved-tree-data[task] cat exit=0",
+                 "retained-v03-data[task] cat exit=0", "中文 空格[task] cat exit=0"])
+        if digest(image) != tree_updated:
+            raise AssertionError("read-only updated tree restart changed disk")
+    print("upgrade: v0.3 data and new tree retained, new apps/quotes/history verified, restart unchanged")
 
 
 if __name__ == "__main__":

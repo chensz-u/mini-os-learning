@@ -26,6 +26,14 @@ pub const OPEN_APPEND: usize = 2048;
 pub const SHUTDOWN: usize = 1000;
 pub const ENOSYS: isize = -38;
 pub const EFAULT: isize = -14;
+pub const EIO: isize = -5;
+pub const EBUSY: isize = -16;
+pub const EEXIST: isize = -17;
+pub const ENOTDIR: isize = -20;
+pub const EISDIR: isize = -21;
+pub const ERANGE: isize = -34;
+pub const ENAMETOOLONG: isize = -36;
+pub const ENOTEMPTY: isize = -39;
 pub const EINVAL: isize = -22;
 pub const ENOENT: isize = -2;
 pub const EBADF: isize = -9;
@@ -99,6 +107,14 @@ pub fn errno_name(error: isize) -> &'static str {
     match error {
         -1 => "EPERM",
         ENOENT => "ENOENT",
+        EIO => "EIO",
+        EBUSY => "EBUSY",
+        EEXIST => "EEXIST",
+        ENOTDIR => "ENOTDIR",
+        EISDIR => "EISDIR",
+        ERANGE => "ERANGE",
+        ENAMETOOLONG => "ENAMETOOLONG",
+        ENOTEMPTY => "ENOTEMPTY",
         EBADF => "EBADF",
         ECHILD => "ECHILD",
         EAGAIN => "EAGAIN",
@@ -111,5 +127,102 @@ pub fn errno_name(error: isize) -> &'static str {
         ENOSPC => "ENOSPC",
         ENOSYS => "ENOSYS",
         _ => "UNKNOWN",
+    }
+}
+
+/// MiniOS fixed-layout filesystem snapshot, version 1 (112 bytes).
+pub const STATFS: usize = 1009;
+/// Remove a regular-file path; live handles retain the inode.
+pub const UNLINK: usize = 1010;
+pub const MKDIR: usize = 1011;
+pub const RMDIR: usize = 1012;
+pub const CHDIR: usize = 1013;
+pub const GETCWD: usize = 1014;
+pub const READDIRAT: usize = 1015;
+pub const DIRECTORY_ABI_VERSION: usize = 1;
+pub const PATH_MAX: usize = 255;
+pub const NAME_MAX: usize = 27;
+pub const DIRECTORY_DEPTH_MAX: usize = 8;
+pub const DIRENT_FILE: u64 = 1;
+pub const DIRENT_DIRECTORY: u64 = 2;
+/// READDIRAT V1: six little-endian u64 fields, 48 bytes, 8-byte alignment.
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct ReadDirRequest {
+    pub path_ptr: u64,
+    pub path_len: u64,
+    pub start: u64,
+    pub out_ptr: u64,
+    pub capacity: u64,
+    pub reserved: u64,
+}
+/// Visible directory entry; internal parent records are never returned.
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct DirEntryInfo {
+    pub name: [u8; 32],
+    pub kind: u64,
+    pub size: u64,
+}
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct FsInfo {
+    pub version: u64,
+    pub struct_size: u64,
+    pub block_size: u64,
+    pub data_blocks: u64,
+    pub free_data_blocks: u64,
+    pub inodes: u64,
+    pub free_inodes: u64,
+    pub visible_files: u64,
+    pub logical_bytes: u64,
+    pub quota_bytes: u64,
+    pub file_limit_bytes: u64,
+    pub unlinked_files: u64,
+    pub open_descriptions: u64,
+    pub open_file_fds: u64,
+}
+
+#[cfg(test)]
+mod directory_tests {
+    #[test]
+    fn directory_layout_keeps_fixed_u64_wire_fields_and_old_abis() {
+        use core::mem::{align_of, offset_of, size_of};
+        assert_eq!(size_of::<super::ReadDirRequest>(), 48);
+        assert_eq!(align_of::<super::ReadDirRequest>(), 8);
+        assert_eq!(offset_of!(super::ReadDirRequest, reserved), 40);
+        assert_eq!(size_of::<super::DirEntryInfo>(), 48);
+        assert_eq!(align_of::<super::DirEntryInfo>(), 8);
+        assert_eq!(offset_of!(super::DirEntryInfo, kind), 32);
+        assert_eq!(offset_of!(super::DirEntryInfo, size), 40);
+        assert_eq!(size_of::<super::FsInfo>(), 112);
+        assert_eq!(size_of::<super::FileInfo>(), 40);
+        assert_eq!(super::UNLINK, 1010);
+        assert_eq!(
+            [
+                super::MKDIR,
+                super::RMDIR,
+                super::CHDIR,
+                super::GETCWD,
+                super::READDIRAT
+            ],
+            [1011, 1012, 1013, 1014, 1015]
+        );
+    }
+
+    #[test]
+    fn directory_errors_have_stable_names() {
+        for (error, name) in [
+            (-5, "EIO"),
+            (-16, "EBUSY"),
+            (-17, "EEXIST"),
+            (-20, "ENOTDIR"),
+            (-21, "EISDIR"),
+            (-34, "ERANGE"),
+            (-36, "ENAMETOOLONG"),
+            (-39, "ENOTEMPTY"),
+        ] {
+            assert_eq!(super::errno_name(error), name);
+        }
     }
 }

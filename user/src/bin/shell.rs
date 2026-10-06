@@ -1,6 +1,12 @@
 #![no_std]
 #![no_main]
 use mini_user::*;
+
+static mut HISTORY: [[u8; 255]; 8] = [[0; 255]; 8];
+static mut HISTORY_LENGTHS: [usize; 8] = [0; 8];
+static mut HISTORY_COUNT: usize = 0;
+
+#[inline(never)]
 fn execute(line: &str) {
     if line.is_empty() {
         return;
@@ -12,7 +18,7 @@ fn execute(line: &str) {
             return;
         }
     };
-    let builtin = |name: &str| matches!(name, "help" | "history" | "shutdown");
+    let builtin = |name: &str| matches!(name, "help" | "history" | "shutdown" | "cd");
     let first = pipeline.stage(0).unwrap();
     let args = first.command.args();
     if pipeline.len() == 1
@@ -20,10 +26,27 @@ fn execute(line: &str) {
         && first.output().is_none()
         && builtin(args[0])
     {
-        if first.command.len() != 1 {
+        if args[0] == "cd" {
+            if first.command.len() > 2 {
+                println_to(2, format_args!("[shell] usage: cd [PATH]"));
+            } else {
+                let path = if first.command.len() == 1 {
+                    "/"
+                } else {
+                    args[1]
+                };
+                let result = chdir(path);
+                if result < 0 {
+                    println_to(
+                        2,
+                        format_args!("[shell] cd: {}: {} ({})", path, result, errno_name(result)),
+                    );
+                }
+            }
+        } else if first.command.len() != 1 {
             println_to(2, format_args!("[shell] built-ins take no arguments"));
         } else if args[0] == "help" {
-            println!("help history shutdown; ls ps free; cat [file] | upper | wc; < input, > truncate, >> append");
+            println!("help history shutdown; cd [PATH]; pwd; ls [PATH] ps free df; mkdir PATH...; rmdir PATH...; rm NAME...; cat [file] | upper | wc; < input, > truncate, >> append");
         } else if args[0] == "shutdown" {
             syscall(SHUTDOWN, [0; 3]);
         }
@@ -48,9 +71,6 @@ pub extern "C" fn main(_: usize, _: usize) -> i32 {
     let mut line = [0u8; 256];
     let mut len = 0;
     let mut overflow = false;
-    let mut history = [[0u8; 255]; 8];
-    let mut lengths = [0usize; 8];
-    let mut history_count = 0usize;
     let mut escape = 0u8;
     loop {
         let mut byte = [0u8; 1];
@@ -84,20 +104,31 @@ pub extern "C" fn main(_: usize, _: usize) -> i32 {
                         Ok(text) => {
                             let text = text.trim();
                             if text == "history" {
-                                for index in history_count.saturating_sub(8)..history_count {
+                                let count = unsafe { core::ptr::addr_of!(HISTORY_COUNT).read() };
+                                for index in count.saturating_sub(8)..count {
                                     let slot = index % 8;
+                                    let length = unsafe {
+                                        *core::ptr::addr_of!(HISTORY_LENGTHS)
+                                            .read()
+                                            .get_unchecked(slot)
+                                    };
+                                    let entry =
+                                        unsafe { &(*core::ptr::addr_of!(HISTORY))[slot][..length] };
                                     println!(
                                         "{} {}",
                                         index + 1,
-                                        core::str::from_utf8(&history[slot][..lengths[slot]])
-                                            .unwrap()
+                                        core::str::from_utf8(entry).unwrap()
                                     );
                                 }
                             } else if !text.is_empty() {
-                                let slot = history_count % 8;
-                                history[slot][..text.len()].copy_from_slice(text.as_bytes());
-                                lengths[slot] = text.len();
-                                history_count += 1;
+                                unsafe {
+                                    let count = core::ptr::addr_of_mut!(HISTORY_COUNT);
+                                    let slot = *count % 8;
+                                    (*core::ptr::addr_of_mut!(HISTORY))[slot][..text.len()]
+                                        .copy_from_slice(text.as_bytes());
+                                    (*core::ptr::addr_of_mut!(HISTORY_LENGTHS))[slot] = text.len();
+                                    *count += 1;
+                                }
                                 execute(text);
                             }
                         }

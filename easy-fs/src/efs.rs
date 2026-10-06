@@ -2,7 +2,7 @@ use super::{
     block_cache_sync_all, get_block_cache, Bitmap, BlockDevice, DiskInode, DiskInodeType, Inode,
     SuperBlock,
 };
-use crate::BLOCK_SZ;
+use crate::{FsError, SpaceInfo, BLOCK_SZ};
 use alloc::sync::Arc;
 use spin::Mutex;
 ///An easy file system on block
@@ -15,6 +15,7 @@ pub struct EasyFileSystem {
     pub data_bitmap: Bitmap,
     inode_area_start_block: u32,
     data_area_start_block: u32,
+    data_area_blocks: u32,
 }
 
 type DataBlock = [u8; BLOCK_SZ];
@@ -45,6 +46,7 @@ impl EasyFileSystem {
             data_bitmap,
             inode_area_start_block: 1 + inode_bitmap_blocks,
             data_area_start_block: 1 + inode_total_blocks + data_bitmap_blocks,
+            data_area_blocks,
         };
         // clear all blocks
         for i in 0..total_blocks {
@@ -99,6 +101,7 @@ impl EasyFileSystem {
                     ),
                     inode_area_start_block: 1 + super_block.inode_bitmap_blocks,
                     data_area_start_block: 1 + inode_total_blocks + super_block.data_bitmap_blocks,
+                    data_area_blocks: super_block.data_area_blocks,
                 };
                 Arc::new(Mutex::new(efs))
             })
@@ -129,10 +132,56 @@ impl EasyFileSystem {
     pub fn alloc_inode(&mut self) -> u32 {
         self.inode_bitmap.alloc(&self.block_device).unwrap() as u32
     }
+    /// Allocate an inode without a resource-exhaustion panic.
+    pub fn try_alloc_inode(&mut self) -> Result<u32, FsError> {
+        #[cfg(feature = "directory-test")]
+        if crate::allocation_failure::fail() {
+            return Err(FsError::NoSpace);
+        }
+        self.inode_bitmap
+            .alloc(&self.block_device)
+            .map(|id| id as u32)
+            .ok_or(FsError::NoSpace)
+    }
+    /// Release a non-root inode slot.
+    pub fn dealloc_inode(&mut self, id: u32) {
+        assert!(id != 0);
+        self.inode_bitmap.dealloc(&self.block_device, id as usize);
+    }
+    /// Recover inode identity from its unchanged disk position.
+    pub fn inode_id(&self, block: usize, offset: usize) -> u32 {
+        ((block - self.inode_area_start_block as usize)
+            * (BLOCK_SZ / core::mem::size_of::<DiskInode>())
+            + offset / core::mem::size_of::<DiskInode>()) as u32
+    }
+    /// Read exact bitmap statistics, excluding invalid tail bits.
+    pub fn space_info(&self) -> SpaceInfo {
+        SpaceInfo {
+            data_blocks: self.data_area_blocks as usize,
+            free_data_blocks: self
+                .data_bitmap
+                .free_count(&self.block_device, self.data_area_blocks as usize),
+            inodes: self.inode_bitmap.maximum(),
+            free_inodes: self
+                .inode_bitmap
+                .free_count(&self.block_device, self.inode_bitmap.maximum()),
+        }
+    }
 
     /// Allocate a data block
     pub fn alloc_data(&mut self) -> u32 {
-        self.data_bitmap.alloc(&self.block_device).unwrap() as u32 + self.data_area_start_block
+        self.try_alloc_data().expect("legacy data allocation")
+    }
+    /// Allocate within the true data area, returning ENOSPC to callers.
+    pub fn try_alloc_data(&mut self) -> Result<u32, FsError> {
+        #[cfg(feature = "directory-test")]
+        if crate::allocation_failure::fail() {
+            return Err(FsError::NoSpace);
+        }
+        self.data_bitmap
+            .alloc_bounded(&self.block_device, self.data_area_blocks as usize)
+            .map(|id| id as u32 + self.data_area_start_block)
+            .ok_or(FsError::NoSpace)
     }
     /// Deallocate a data block
     pub fn dealloc_data(&mut self, block_id: u32) {

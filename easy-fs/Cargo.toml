@@ -14,3 +14,4 @@ lazy_static = { version = "=1.5.0", features = ["spin_no_std"] }
 [features]
 board_qemu = []
 board_k210 = []
+directory-test = []
