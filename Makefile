@@ -14,8 +14,10 @@ upgrade-test:
 	$(PYTHON) scripts/test_upgrade.py
 io-error-test:
 	$(PYTHON) scripts/probe_io_error.py
+# fs-pack tests share a process-global block cache; serialize to avoid lock inversion.
 host-test:
-	cargo test --locked -p mini-abi -p learning-core -p fs-pack
+	cargo test --locked -p mini-abi -p learning-core
+	cargo test --locked -p fs-pack -- --test-threads=1
 	cargo test --locked -p fs-pack --features directory-test --test directories failures -- --test-threads=1
 	cargo test --locked -p fs-pack --features directory-test --test directories parent_index_preparation -- --test-threads=1
 	$(PYTHON) scripts/test_harness.py

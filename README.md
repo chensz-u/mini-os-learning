@@ -10,7 +10,7 @@
 
 上一轮文件删除/statfs 改进的[本地验收](docs/iterations/2026-10-05-file-unlink-statfs.md)为 **39 个唯一场景、42 次目标启动、70 项 Rust 和 54 项 Python 检查**，另有 6 次旧镜像升级启动及两个独立普通 Shell 入口验证；当时普通应用清单为 26 项。T14 默认千轮、T18 八轮、T37 空间回收百轮。历史远程 CI 验证的是此前 36 场景版本；[CI 收尾调整](docs/iterations/2026-10-05-unlink-statfs-ci-closeout.md)未远程执行，不能将本地通过或工作流修改视为远程通过。
 
-本轮分层目录、统一路径和进程 cwd 的**本地完整验收已通过**：T01—T41 与 P01 共 42 个唯一场景、46 次目标启动，另外完成 6 次升级启动、文件 Shell、目录 Shell 双启动持久化和普通内存 Shell 检查；正常应用清单为 29 项。T14 使用默认千轮、T18 默认八轮、T40 目录资源循环 100 轮。CI 工作流已配置但本轮远程 CI 未执行。准确结果及限制见[本轮记录](docs/iterations/2026-10-05-directory-path-cwd.md)，接口与操作步骤见[目录设计](docs/design/directory-path-cwd.md)、[ABI](docs/design/syscalls.md)和[目录使用说明](docs/directory-usage.md)。
+本轮分层目录、统一路径和进程 cwd 的**本地完整验收已通过**：T01—T41 与 P01 共 42 个唯一场景、46 次目标启动，另外完成 6 次升级启动、文件 Shell、目录 Shell 双启动持久化和普通内存 Shell 检查；正常应用清单为 29 项。T14 使用默认千轮、T18 默认八轮、T40 目录资源循环 100 轮。GitHub PR #3 首轮 CI 在并行 fs-pack 宿主回收测试中超时；现已串行化该测试组并添加入口回归，最新远程状态见 [PR #3](https://github.com/chensz-u/mini-os-learning/pull/3)。准确结果及限制见[本轮记录](docs/iterations/2026-10-05-directory-path-cwd.md)，接口与操作步骤见[目录设计](docs/design/directory-path-cwd.md)、[ABI](docs/design/syscalls.md)和[目录使用说明](docs/directory-usage.md)。
 
 ## 快速开始
 

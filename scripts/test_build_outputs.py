@@ -13,6 +13,14 @@ class BuildOutputTests(unittest.TestCase):
         self.assertEqual(NORMAL_FILE_PROGRAMS[-5:], ("rm", "df", "mkdir", "rmdir", "pwd"))
         self.assertTrue(set(NORMAL_FILE_PROGRAMS).isdisjoint({"unlinkcheck", "unlink_exec", "unlinkspace", "unlinkshutdown", "unlinkverify", "directorycheck", "directory_exec", "directoryspace", "directoryshutdown", "directoryverify"}))
 
+    def test_fs_pack_host_tests_serialize_shared_block_cache_use(self):
+        makefile = pathlib.Path(__file__).resolve().parents[1] / "Makefile"
+        commands = [line.strip() for line in makefile.read_text().splitlines()
+                    if line.strip().startswith("cargo test")]
+        self.assertIn("cargo test --locked -p fs-pack -- --test-threads=1", commands)
+        self.assertFalse(any("-p mini-abi -p learning-core -p fs-pack" in line
+                             for line in commands))
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
