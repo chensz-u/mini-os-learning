@@ -4,10 +4,15 @@ import pathlib
 import tempfile
 import unittest
 
-from build import copy_generated, prune_apps
+from build import copy_generated, prune_apps, NORMAL_FILE_PROGRAMS
 
 
 class BuildOutputTests(unittest.TestCase):
+    def test_normal_manifest_contains_only_29_supported_apps(self):
+        self.assertEqual(len(NORMAL_FILE_PROGRAMS), 29)
+        self.assertEqual(NORMAL_FILE_PROGRAMS[-5:], ("rm", "df", "mkdir", "rmdir", "pwd"))
+        self.assertTrue(set(NORMAL_FILE_PROGRAMS).isdisjoint({"unlinkcheck", "unlink_exec", "unlinkspace", "unlinkshutdown", "unlinkverify", "directorycheck", "directory_exec", "directoryspace", "directoryshutdown", "directoryverify"}))
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)

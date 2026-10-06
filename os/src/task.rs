@@ -72,6 +72,7 @@ pub struct Task {
     pub parent: usize,
     pub orphan: bool,
     pub files: [Option<crate::fd::Entry>; 16],
+    pub cwd: Option<alloc::sync::Arc<easy_fs::Inode>>,
     waiting: Option<WaitCondition>,
     pub pending_io: Option<crate::pipe::PendingIo>,
     #[cfg(test_hooks)]
@@ -90,6 +91,7 @@ impl Task {
             parent: 0,
             orphan: false,
             files: [const { None }; 16],
+            cwd: None,
             waiting: None,
             pending_io: None,
             #[cfg(test_hooks)]
@@ -132,6 +134,12 @@ pub fn paged() -> bool {
             | "T33"
             | "T34"
             | "T35"
+            | "T36"
+            | "T37"
+            | "T38"
+            | "T39"
+            | "T40"
+            | "T41"
             | "shell"
     )
 }
@@ -198,6 +206,12 @@ pub fn init() -> ! {
                     | "T33"
                     | "T34"
                     | "T35"
+                    | "T36"
+                    | "T37"
+                    | "T38"
+                    | "T39"
+                    | "T40"
+                    | "T41"
                     | "shell"
             ) && i > 0
             {
@@ -255,6 +269,7 @@ pub fn init() -> ! {
                 parent: 0,
                 orphan: false,
                 files: crate::fd::Entry::standard(),
+                cwd: crate::fs::mounted_root(),
                 waiting: None,
                 pending_io: None,
                 #[cfg(test_hooks)]
@@ -360,6 +375,8 @@ pub unsafe fn next(rotate: bool) -> *const Context {
         }
         #[cfg(switch_probe)]
         crate::trap::summary();
+        crate::fs::prune();
+        crate::fs::sync();
         println!("RESULT {} complete", CASE);
         sbi::shutdown()
     }
@@ -382,6 +399,10 @@ pub unsafe fn exit_current(code: i32) {
     TASKS[CURRENT].memory.take();
     TASKS[CURRENT].pending_io = None;
     TASKS[CURRENT].files.fill(None);
+    TASKS[CURRENT].cwd.take();
+    #[cfg(directory_probe)]
+    crate::directory_probe::clear_task(TASKS[CURRENT].pid);
+    crate::fs::prune();
     println!("[task] {} exit={}", TASKS[CURRENT].name, code);
     let pid = TASKS[CURRENT].pid;
     for index in 0..MAX_TASKS {
@@ -439,6 +460,7 @@ pub unsafe fn fork_current() -> isize {
         parent: TASKS[CURRENT].pid,
         orphan: false,
         files,
+        cwd: TASKS[CURRENT].cwd.clone(),
         waiting: None,
         pending_io: None,
         #[cfg(test_hooks)]
@@ -457,7 +479,10 @@ pub unsafe fn exec_current_args(args: &[&str]) -> isize {
     let Some(&name) = args.first() else {
         return mini_abi::EINVAL;
     };
-    if name.is_empty() || name.len() > 27 {
+    if name.len() > 255 {
+        return mini_abi::ENAMETOOLONG;
+    }
+    if name.is_empty() {
         return mini_abi::EINVAL;
     }
     let disk_program;
@@ -480,9 +505,19 @@ pub unsafe fn exec_current_args(args: &[&str]) -> isize {
             | "T33"
             | "T34"
             | "T35"
+            | "T36"
+            | "T37"
+            | "T38"
+            | "T39"
+            | "T40"
+            | "T41"
             | "shell"
     ) {
-        let program = match crate::fs::read_program(name) {
+        let cwd = match TASKS[CURRENT].cwd.clone() {
+            Some(cwd) => cwd,
+            None => return mini_abi::ENOENT,
+        };
+        let program = match crate::fs::read_program_at(&cwd, name) {
             Ok(p) => p,
             Err(e) => return e,
         };
@@ -506,7 +541,7 @@ pub unsafe fn exec_current_args(args: &[&str]) -> isize {
     ctx.status = 1 << 5;
     TASKS[CURRENT].memory = Some(memory);
     TASKS[CURRENT].ctx = ctx;
-    TASKS[CURRENT].name = Name::new(name);
+    TASKS[CURRENT].name = Name::new(name.rsplit('/').next().unwrap_or(name));
     0
 }
 pub unsafe fn wait_current(pid: usize, status: usize) -> isize {
@@ -568,7 +603,7 @@ pub unsafe fn wait_blocking(pid: usize, status: usize) -> isize {
     }
     TASKS[CURRENT].waiting = Some(WaitCondition { pid, status });
     TASKS[CURRENT].state = State::Waiting;
-    if matches!(CASE, "T17" | "T29") {
+    if matches!(CASE, "T17" | "T29" | "T36" | "T39") {
         println!("[wait] parked parent={} child={}", parent, pid);
     }
     0 // Internal placeholder; trap must not overwrite the deferred return value.
@@ -589,7 +624,7 @@ unsafe fn complete_waits() {
         TASKS[caller].waiting = None;
         TASKS[caller].ctx.x[10] = result as usize;
         TASKS[caller].state = State::Ready;
-        if matches!(CASE, "T17" | "T29") {
+        if matches!(CASE, "T17" | "T29" | "T36" | "T39") {
             println!(
                 "[wait] resumed parent={} result={}",
                 TASKS[caller].pid, result
@@ -626,4 +661,30 @@ pub unsafe fn tick() {
         OBSERVED = true;
         println!("RESULT T07 observed");
     }
+}
+
+/// Normal shutdown releases every task's handles before flushing disk caches.
+pub unsafe fn close_all_files() {
+    for index in 0..MAX_TASKS {
+        TASKS[index].files.fill(None);
+        TASKS[index].cwd.take();
+        #[cfg(directory_probe)]
+        crate::directory_probe::clear_task(TASKS[index].pid);
+    }
+    crate::fs::prune();
+}
+
+/// Only live tasks own busy cwd references; temporary filesystem Arcs do not.
+pub unsafe fn cwd_users(inode: u32) -> usize {
+    (0..MAX_TASKS)
+        .filter(|&index| {
+            matches!(
+                TASKS[index].state,
+                State::Ready | State::Running | State::Waiting
+            ) && TASKS[index]
+                .cwd
+                .as_ref()
+                .is_some_and(|cwd| cwd.inode_id() == inode)
+        })
+        .count()
 }

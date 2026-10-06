@@ -155,9 +155,14 @@ fn run() -> Result<(), String> {
     let root = EasyFileSystem::root_inode(&filesystem);
     for (name, bytes) in &files {
         let inode = root
-            .create(name)
-            .ok_or_else(|| format!("duplicate file: {name}"))?;
-        if !bytes.is_empty() && inode.write_at(0, bytes) != bytes.len() {
+            .create_checked(name)
+            .map_err(|e| format!("create {name}: {e:?}"))?;
+        if !bytes.is_empty()
+            && inode
+                .try_write_at(0, bytes)
+                .map_err(|e| format!("write {name}: {e:?}"))?
+                != bytes.len()
+        {
             return Err(format!("short write: {name}"));
         }
     }

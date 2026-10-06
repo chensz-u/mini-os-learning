@@ -194,7 +194,6 @@ pub fn open(name: &str, flags: usize) -> isize {
 pub fn close(fd: usize) -> isize {
     syscall(CLOSE, [fd, 0, 0])
 }
-pub const EIO: isize = -5;
 pub fn launch_pipeline(pipeline: &learning_core::pipeline::Pipeline) -> isize {
     if pipeline.is_empty() || pipeline.len() > 4 {
         return EINVAL;
@@ -423,4 +422,47 @@ pub extern "C" fn _start(argc: usize, argv: usize) -> ! {
 fn panic(info: &core::panic::PanicInfo) -> ! {
     println!("USER PANIC: {}", info);
     exit(101)
+}
+
+pub fn unlink(name: &str) -> isize {
+    syscall(UNLINK, [name.as_ptr() as usize, name.len(), 0])
+}
+pub fn statfs(info: &mut FsInfo) -> isize {
+    syscall(
+        STATFS,
+        [info as *mut _ as usize, core::mem::size_of::<FsInfo>(), 1],
+    )
+}
+
+pub fn mkdir(path: &str) -> isize {
+    syscall(MKDIR, [path.as_ptr() as usize, path.len(), 0])
+}
+pub fn rmdir(path: &str) -> isize {
+    syscall(RMDIR, [path.as_ptr() as usize, path.len(), 0])
+}
+pub fn chdir(path: &str) -> isize {
+    syscall(CHDIR, [path.as_ptr() as usize, path.len(), 0])
+}
+/// Returns the canonical path byte length, without a terminating NUL.
+pub fn getcwd(output: &mut [u8]) -> isize {
+    syscall(GETCWD, [output.as_mut_ptr() as usize, output.len(), 0])
+}
+/// `start` indexes visible names; concurrent mutation can move later pages.
+pub fn readdir_at(path: &str, start: usize, entries: &mut [DirEntryInfo]) -> isize {
+    let request = ReadDirRequest {
+        path_ptr: path.as_ptr() as u64,
+        path_len: path.len() as u64,
+        start: start as u64,
+        out_ptr: entries.as_mut_ptr() as u64,
+        capacity: entries.len() as u64,
+        reserved: 0,
+    };
+    syscall(
+        READDIRAT,
+        [
+            &request as *const _ as usize,
+            core::mem::size_of::<ReadDirRequest>(),
+            DIRECTORY_ABI_VERSION,
+        ],
+    )
 }

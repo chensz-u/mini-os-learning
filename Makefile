@@ -15,13 +15,17 @@ upgrade-test:
 io-error-test:
 	$(PYTHON) scripts/probe_io_error.py
 host-test:
-	cargo test --locked -p learning-core -p fs-pack
+	cargo test --locked -p mini-abi -p learning-core -p fs-pack
+	cargo test --locked -p fs-pack --features directory-test --test directories failures -- --test-threads=1
+	cargo test --locked -p fs-pack --features directory-test --test directories parent_index_preparation -- --test-threads=1
 	$(PYTHON) scripts/test_harness.py
 	$(PYTHON) scripts/test_frame_rollback.py
 	$(PYTHON) scripts/test_vm_acceptance.py
 	$(PYTHON) scripts/test_kernel_acceptance.py
 	$(PYTHON) scripts/test_fs_update.py
 	$(PYTHON) scripts/test_build_outputs.py
+	$(PYTHON) scripts/test_unlink_acceptance.py
+	$(PYTHON) scripts/test_directory_acceptance.py
 debug: build
 	$(PYTHON) scripts/run.py $(CASE) --debug
 fmt:

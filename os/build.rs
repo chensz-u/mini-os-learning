@@ -15,12 +15,20 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(timer_probe)");
     // Shell acceptance also needs uninterrupted command/result records.
     // Other lesson/test builds retain their timer observation.
-    if !matches!(case.as_str(), "shell" | "T34") {
+    if !matches!(case.as_str(), "shell" | "T34" | "T38" | "T41") {
         println!("cargo:rustc-cfg=timer_probe");
     }
     println!("cargo:rustc-check-cfg=cfg(test_hooks)");
     println!("cargo:rustc-check-cfg=cfg(frame_audit)");
     println!("cargo:rustc-check-cfg=cfg(pipe_probe)");
+    println!("cargo:rustc-check-cfg=cfg(file_probe)");
+    println!("cargo:rustc-check-cfg=cfg(directory_probe)");
+    if matches!(case.as_str(), "T39" | "T40" | "T41") {
+        println!("cargo:rustc-cfg=directory_probe");
+    }
+    if matches!(case.as_str(), "T36" | "T37" | "T38" | "T39" | "T40" | "T41") {
+        println!("cargo:rustc-cfg=file_probe");
+    }
     println!("cargo:rustc-check-cfg=cfg(switch_probe)");
     if matches!(case.as_str(), "T28" | "T29") {
         println!("cargo:rustc-cfg=switch_probe");
@@ -29,7 +37,7 @@ fn main() {
     if matches!(case.as_str(), "T24" | "T25" | "T26" | "T27") {
         println!("cargo:rustc-cfg=protection_probe");
     }
-    if matches!(case.as_str(), "T19" | "T21" | "T33") {
+    if matches!(case.as_str(), "T19" | "T21" | "T33" | "T37" | "T39") {
         println!("cargo:rustc-cfg=frame_audit");
     }
     if matches!(case.as_str(), "T31" | "T32" | "T33" | "T35") {

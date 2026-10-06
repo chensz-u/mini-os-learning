@@ -9,7 +9,10 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-22.04
-    timeout-minutes: 20
+    # Previous full suite ~38 min (T37 ~22 min). T40 adds 100 resource
+    # cycles and full-tree quota coverage with its own 30-min case timeout.
+    # Allow setup, upgrade and three ordinary Shell gates; remote time is unverified.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
         with:
@@ -31,14 +34,31 @@ jobs:
         run: make test
       - name: Preserve user data across an old image upgrade
         run: make upgrade-test
+      - name: Normal Shell file commands
+        run: python3 scripts/test_file_shell.py
+      - name: Normal Shell directory paths, cwd and persistence
+        run: python3 scripts/test_directory_shell.py
+      - name: Normal COW Shell memory commands and app manifest
+        run: python3 scripts/test_memory_shell.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: qemu-evidence
           path: |
-            tests/logs/
+            tests/logs/*.log
+            tests/logs/*.run.json
+            tests/logs/*.kernel.elf
+            tests/logs/attempts/**/*.log
+            tests/logs/attempts/**/*.run.json
+            tests/logs/attempts/**/*.kernel.elf
             build/results.json
             build/T11-persistence.json
+            build/T34-persistence.json
+            build/T38-persistence.json
+            build/T41-persistence.json
+            build/directory-shell-persistence.json
+            build/memory-shell-verification.json
+            build/fs-apps.manifest.json
           retention-days: 7
   historical:
     runs-on: ubuntu-22.04

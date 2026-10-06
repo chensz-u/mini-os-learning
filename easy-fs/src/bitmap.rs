@@ -27,6 +27,14 @@ impl Bitmap {
     }
     /// Allocate a new block from a block device
     pub fn alloc(&self, block_device: &Arc<dyn BlockDevice>) -> Option<usize> {
+        self.alloc_bounded(block_device, self.maximum())
+    }
+    /// Allocate only inside the actual region described by the superblock.
+    pub fn alloc_bounded(
+        &self,
+        block_device: &Arc<dyn BlockDevice>,
+        limit: usize,
+    ) -> Option<usize> {
         for block_id in 0..self.blocks {
             let pos = get_block_cache(
                 block_id + self.start_block_id as usize,
@@ -34,11 +42,18 @@ impl Bitmap {
             )
             .lock()
             .modify(0, |bitmap_block: &mut BitmapBlock| {
-                if let Some((bits64_pos, inner_pos)) = bitmap_block
-                    .iter()
-                    .enumerate()
-                    .find(|(_, bits64)| **bits64 != u64::MAX)
-                    .map(|(bits64_pos, bits64)| (bits64_pos, bits64.trailing_ones() as usize))
+                if let Some((bits64_pos, inner_pos)) =
+                    bitmap_block.iter().enumerate().find_map(|(word, bits)| {
+                        let base = block_id * BLOCK_BITS + word * 64;
+                        let valid = limit.saturating_sub(base).min(64);
+                        let mask = if valid == 64 {
+                            u64::MAX
+                        } else {
+                            (1u64 << valid) - 1
+                        };
+                        let free = !bits & mask;
+                        (free != 0).then(|| (word, free.trailing_zeros() as usize))
+                    })
                 {
                     // modify cache
                     bitmap_block[bits64_pos] |= 1u64 << inner_pos;
@@ -66,5 +81,39 @@ impl Bitmap {
     /// Get the max number of allocatable blocks
     pub fn maximum(&self) -> usize {
         self.blocks * BLOCK_BITS
+    }
+    /// Test an allocated identity, rejecting indices outside this bitmap.
+    pub fn contains(&self, device: &Arc<dyn BlockDevice>, bit: usize) -> bool {
+        if bit >= self.maximum() {
+            return false;
+        }
+        let (block, word, offset) = decomposition(bit);
+        get_block_cache(self.start_block_id + block, device.clone())
+            .lock()
+            .read(0, |words: &BitmapBlock| words[word] & (1u64 << offset) != 0)
+    }
+    /// Count free bits within a true allocation boundary.
+    pub fn free_count(&self, device: &Arc<dyn BlockDevice>, limit: usize) -> usize {
+        let mut free = 0;
+        for block in 0..self.blocks {
+            free += get_block_cache(self.start_block_id + block, device.clone())
+                .lock()
+                .read(0, |words: &BitmapBlock| {
+                    words
+                        .iter()
+                        .enumerate()
+                        .map(|(i, word)| {
+                            let valid = limit.saturating_sub(block * BLOCK_BITS + i * 64).min(64);
+                            let mask = if valid == 64 {
+                                u64::MAX
+                            } else {
+                                (1u64 << valid) - 1
+                            };
+                            (!word & mask).count_ones() as usize
+                        })
+                        .sum::<usize>()
+                });
+        }
+        free
     }
 }

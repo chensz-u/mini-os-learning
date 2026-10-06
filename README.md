@@ -8,7 +8,9 @@
 
 新版正常 Shell 和分页场景使用[独立内核 Sv39 页表](docs/design/kernel-address-space.md)：内核 RX/R/RW 分段、主栈 guard、两页异常过渡，Rust/调度/idle 保持内核页表；用户页表只映射自身页和 U=0 过渡页。T24—T27 实测四种内核保护异常，T28 验证用户隔离，T29 检查整数现场。早期启动与 T01—T07 无分页课程仍保留 Bare。
 
-累计改进的本地验收为 30 个实际 QEMU 场景、54 项 Rust 和 32 项 Python 检查；T14 默认千轮、T18 八轮、T19 完整失败矩阵。另有 eager/COW 对照、升级及正常 Shell 验证，见[内核地址空间记录](docs/iterations/2026-10-04-kernel-address-space.md)与[本次集成核对](docs/iterations/2026-10-04-github-integration.md)。远程检查以对应提交的 Actions 为准。
+上一轮文件删除/statfs 改进的[本地验收](docs/iterations/2026-10-05-file-unlink-statfs.md)为 **39 个唯一场景、42 次目标启动、70 项 Rust 和 54 项 Python 检查**，另有 6 次旧镜像升级启动及两个独立普通 Shell 入口验证；当时普通应用清单为 26 项。T14 默认千轮、T18 八轮、T37 空间回收百轮。历史远程 CI 验证的是此前 36 场景版本；[CI 收尾调整](docs/iterations/2026-10-05-unlink-statfs-ci-closeout.md)未远程执行，不能将本地通过或工作流修改视为远程通过。
+
+本轮分层目录、统一路径和进程 cwd 的**本地完整验收已通过**：T01—T41 与 P01 共 42 个唯一场景、46 次目标启动，另外完成 6 次升级启动、文件 Shell、目录 Shell 双启动持久化和普通内存 Shell 检查；正常应用清单为 29 项。T14 使用默认千轮、T18 默认八轮、T40 目录资源循环 100 轮。CI 工作流已配置但本轮远程 CI 未执行。准确结果及限制见[本轮记录](docs/iterations/2026-10-05-directory-path-cwd.md)，接口与操作步骤见[目录设计](docs/design/directory-path-cwd.md)、[ABI](docs/design/syscalls.md)和[目录使用说明](docs/directory-usage.md)。
 
 ## 快速开始
 
@@ -62,7 +64,7 @@ M1 为 `v0.1.0` / `lesson-00`—`lesson-07`；M2 为 `v0.2.0` / `lesson-08`—`l
 | `make run` | 默认用户 shell，保留已有手动映像 |
 | `make host-test` | 纯逻辑、文件/更新、运行器与构建产物回归 |
 | `make fmt`、`make docs` | 本项目格式、22 章/18 实验、本地链接及标签 |
-| `make test` | T01—T35 与 P01 共 36 个 QEMU 场景；各轮实际结果见验证记录 |
+| `make test` | T01—T41 与 P01 共 42 个唯一 QEMU 场景；含重启阶段共 46 次启动，实际结果见本轮记录 |
 | `make upgrade-test` | 用独立 v0.3 磁盘实测升级程序、保留用户文件和重启读取 |
 | `make test CASE=T08` | 受控页耗尽恢复、同 VA 隔离 |
 | `make test CASE=T09` | 合法/非法跨页、保护异常和后续任务 |
@@ -79,6 +81,8 @@ M1 为 `v0.1.0` / `lesson-00`—`lesson-07`；M2 为 `v0.2.0` / `lesson-08`—`l
 | `make test CASE=T32` | 端点 EOF/EPIPE、exec/fault 生命周期及 100 轮逐轮资源回收 |
 | `make test CASE=T33` | fd/管道池耗尽、跨页写回撤销、COW、失败注入与启动门回收 |
 | `make test CASE=T34` | Shell 管道、重定向、argv 保真及同一专用盘重启持久性 |
+| `make test CASE=T39`、`CASE=T40`、`CASE=T41` | 路径/cwd 生命周期、目录空间与失败回滚、正常关闭与同镜像重启 |
+| `python3 scripts/test_directory_shell.py` | 正常 COW Shell 的目录、路径、管道/重定向和同镜像重启 |
 | `python3 scripts/check_lab18.py` | 固定本地基线的 L18 GREEN/RED/GREEN 与源码恢复 |
 | `make io-error-test` | 临时只读磁盘实际写错，预期观察 kernel panic；不代表错误恢复 |
 | `make fs-image` | 单独创建 fs.img；已有映像拒绝 |
@@ -119,3 +123,27 @@ shutdown
 ```
 
 `T34` 会在独立测试盘上自动执行完整工作负载、正常关闭并用同一映像再次启动，检查 `result.txt`、追加文件和语法拒绝前的原文件内容。`make test CASE=T30` 至 `T34` 都使用测试运行器创建的专用映像；`make run` 仍使用现有手动映像。fd/管道对象、阻塞边界和限制见[管道与 Shell 设计](docs/design/pipe-and-shell.md)及[系统调用 ABI](docs/design/syscalls.md)。
+
+## 文件删除与空间回收
+
+正常 Shell 新增 `rm NAME...` 和 `df`。`rm` 逐项处理，任一删除或输出失败返回非零；`df` 分别显示真实位图空闲块/inode 与逻辑配额。删除名称后，旧句柄仍可访问原 inode；独立 open、dup2、fork、exec 保留相应引用，最后引用释放才回收数据、索引和 inode。同名新文件与旧句柄隔离，仍打开的删除文件继续计入24 MiB配额。
+
+```text
+df
+writefile note.txt abc
+cat note.txt
+rm missing.txt note.txt
+ls
+df | cat
+df > space.txt
+cat space.txt
+rm space.txt
+```
+
+重定向的 `df` 快照在输出写入前取得，已计入输出文件的创建/截断；报告文字随后占用空间。`make test CASE=T36` 检查引用与进程生命周期，T37检查100轮位图/实际堆/Frame恢复和失败重试，T38检查正常关闭仍打开的删除文件与同镜像只读重启。三者拒绝 run/debug 手动磁盘入口。设计及边界见[删除与统计设计](docs/design/file-unlink-statfs.md)，本轮实测见[开发记录](docs/iterations/2026-10-05-file-unlink-statfs.md)。磁盘格式保持兼容；正常关闭持久性不等于突然断电恢复。
+
+## 分层目录与工作目录
+
+当前源码新增 `mkdir PATH...`、`rmdir PATH...`、`pwd` 和 Shell 内建 `cd [PATH]`；`ls [PATH]` 列出当前或指定目录，目录显示为 `sub/ 0`，普通文件显示为 `note.txt 5`。`cat`、`writefile`、`rm`、重定向和 exec 共用绝对/相对路径规则。裸程序名先查 cwd，仅名称不存在时回退根；显式路径不回退。`cd` 的管道/重定向组合在创建文件或启动子进程前拒绝。
+
+路径上限 255 字节，名称组件上限 27 字节，目录最多 8 层；支持真实目录上的 `.`、`..`、连续 `/` 及目录尾随 `/`。全树最多 64 个命名文件和目录，普通文件单个 1 MiB、全树逻辑配额 24 MiB，删除但仍打开的对象继续占配额。`df` 的 `visible_files` 仍仅统计根目录普通文件。新内核支持旧平面镜像，旧内核使用新目录树镜像不受支持；更新工具保留子树，同名根目录与程序名冲突时拒绝更新。详见[目录使用说明](docs/directory-usage.md)。

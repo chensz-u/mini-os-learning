@@ -4,10 +4,31 @@ use crate::{
     task::{CURRENT, TASKS},
 };
 use mini_abi::*;
+pub unsafe fn copy_path<'a>(
+    address: usize,
+    len: usize,
+    bytes: &'a mut [u8; 255],
+) -> Result<&'a str, isize> {
+    if len == 0 {
+        return Err(EINVAL);
+    }
+    if len > 255 {
+        return Err(ENAMETOOLONG);
+    }
+    let mem = TASKS[CURRENT].memory.as_mut().ok_or(ENOSYS)?;
+    mem.copy_in_into(address, &mut bytes[..len])?;
+    let path = core::str::from_utf8(&bytes[..len]).map_err(|_| EINVAL)?;
+    crate::fs::validate_path(path)?;
+    Ok(path)
+}
 pub unsafe fn dispatch(id: usize, args: [usize; 3]) -> isize {
     #[cfg(frame_audit)]
     let scoped = crate::frame_audit::begin(id);
     let result = dispatch_inner(id, args);
+    #[cfg(directory_probe)]
+    if id == MKDIR {
+        crate::directory_probe::clear_task(TASKS[CURRENT].pid);
+    }
     #[cfg(frame_audit)]
     if scoped {
         crate::frame_audit::finish();
@@ -16,6 +37,129 @@ pub unsafe fn dispatch(id: usize, args: [usize; 3]) -> isize {
 }
 unsafe fn dispatch_inner(id: usize, args: [usize; 3]) -> isize {
     match id {
+        #[cfg(directory_probe)]
+        1103 => crate::directory_probe::control(args),
+        MKDIR | RMDIR | CHDIR => {
+            if args[2] != 0 {
+                return EINVAL;
+            }
+            let mut bytes = [0u8; 255];
+            let path = match copy_path(args[0], args[1], &mut bytes) {
+                Ok(path) => path,
+                Err(error) => {
+                    #[cfg(directory_probe)]
+                    crate::directory_probe::clear_task(TASKS[CURRENT].pid);
+                    return error;
+                }
+            };
+            let Some(cwd) = TASKS[CURRENT].cwd.clone() else {
+                return ENOENT;
+            };
+            match id {
+                MKDIR => {
+                    #[cfg(directory_probe)]
+                    let scoped = crate::directory_probe::begin();
+                    let result = crate::fs::mkdir_at(&cwd, path);
+                    #[cfg(directory_probe)]
+                    if scoped {
+                        crate::directory_probe::finish();
+                    }
+                    result.map_or_else(|error| error, |_| 0)
+                }
+                RMDIR => {
+                    crate::fs::rmdir_at(&cwd, path, |inode| crate::task::cwd_users(inode) != 0)
+                        .map_or_else(|error| error, |_| 0)
+                }
+                _ => match crate::fs::resolve(&cwd, path) {
+                    Ok(inode) if inode.is_dir() => {
+                        TASKS[CURRENT].cwd = Some(inode);
+                        0
+                    }
+                    Ok(_) => ENOTDIR,
+                    Err(error) => error,
+                },
+            }
+        }
+        GETCWD => {
+            if args[2] != 0 {
+                return EINVAL;
+            }
+            let Some(cwd) = TASKS[CURRENT].cwd.clone() else {
+                return ENOENT;
+            };
+            let mut bytes = [0u8; 255];
+            let len = match crate::fs::cwd_path(&cwd, &mut bytes) {
+                Ok(len) => len,
+                Err(error) => return error,
+            };
+            if args[1] < len {
+                return ERANGE;
+            }
+            let Some(mem) = TASKS[CURRENT].memory.as_mut() else {
+                return ENOSYS;
+            };
+            match mem.copy_out(args[0], &bytes[..len]) {
+                Ok(()) => len as isize,
+                Err(error) => error,
+            }
+        }
+        READDIRAT => {
+            if args[1] != 48 || args[2] != 1 {
+                return EINVAL;
+            }
+            let Some(mem) = TASKS[CURRENT].memory.as_mut() else {
+                return ENOSYS;
+            };
+            let mut raw = [0u8; 48];
+            if let Err(error) = mem.copy_in_into(args[0], &mut raw) {
+                return error;
+            }
+            let mut fields = [0usize; 6];
+            for i in 0..6 {
+                fields[i] = u64::from_le_bytes(raw[i * 8..i * 8 + 8].try_into().unwrap()) as usize;
+            }
+            if fields[4] > 64 || fields[5] != 0 {
+                return EINVAL;
+            }
+            let mut path_bytes = [0u8; 255];
+            let path = match copy_path(fields[0], fields[1], &mut path_bytes) {
+                Ok(path) => path,
+                Err(error) => return error,
+            };
+            let Some(cwd) = TASKS[CURRENT].cwd.clone() else {
+                return ENOENT;
+            };
+            let Some(mem) = TASKS[CURRENT].memory.as_mut() else {
+                return ENOSYS;
+            };
+            if !mem.valid(fields[3], fields[4] * 48, true) {
+                return EFAULT;
+            }
+            if let Err(error) = mem.prepare(fields[3], fields[4] * 48, true) {
+                return error.errno();
+            }
+            let mut entries = [DirEntryInfo::default(); 64];
+            let count =
+                match crate::fs::directory_at(&cwd, path, fields[2], &mut entries[..fields[4]]) {
+                    Ok(count) => count,
+                    Err(error) => return error,
+                };
+            let mut bytes = [0u8; 48 * 64];
+            for (i, entry) in entries[..count].iter().enumerate() {
+                bytes[i * 48..i * 48 + 32].copy_from_slice(&entry.name);
+                bytes[i * 48 + 32..i * 48 + 40].copy_from_slice(&entry.kind.to_le_bytes());
+                bytes[i * 48 + 40..i * 48 + 48].copy_from_slice(&entry.size.to_le_bytes());
+            }
+            match TASKS[CURRENT]
+                .memory
+                .as_mut()
+                .unwrap()
+                .copy_out(fields[3], &bytes[..count * 48])
+            {
+                Ok(()) => count as isize,
+                Err(error) => error,
+            }
+        }
         WRITE => {
             if args[2] > 65536 {
                 return EINVAL;
@@ -183,24 +327,105 @@ unsafe fn dispatch_inner(id: usize, args: [usize; 3]) -> isize {
                 Entry::Pipe(_) | Entry::ConsoleOut | Entry::ConsoleErr => EBADF,
             }
         }
-        OPEN => {
-            if args[1] > 27 {
+        UNLINK => {
+            if args[2] != 0 {
+                return EINVAL;
+            }
+            let mut bytes = [0u8; 255];
+            let path = match copy_path(args[0], args[1], &mut bytes) {
+                Ok(path) => path,
+                Err(error) => return error,
+            };
+            let Some(cwd) = TASKS[CURRENT].cwd.clone() else {
+                return ENOENT;
+            };
+            crate::fs::unlink_at(&cwd, path).map_or_else(|error| error, |_| 0)
+        }
+        STATFS => {
+            if args[1] != 112 || args[2] != 1 {
                 return EINVAL;
             }
             let Some(mem) = TASKS[CURRENT].memory.as_mut() else {
                 return ENOSYS;
             };
-            let mut bytes = [0u8; 27];
-            if let Err(e) = mem.copy_in_into(args[0], &mut bytes[..args[1]]) {
-                return e;
+            if !mem.valid(args[0], 112, true) {
+                return EFAULT;
             }
-            let Ok(name) = core::str::from_utf8(&bytes[..args[1]]) else {
+            if let Err(error) = mem.prepare(args[0], 112, true) {
+                return error.errno();
+            }
+            let file_fds = (0..crate::task::MAX_TASKS)
+                .map(|task| {
+                    TASKS[task]
+                        .files
+                        .iter()
+                        .filter(|entry| matches!(entry, Some(Entry::File(_))))
+                        .count()
+                })
+                .sum();
+            let info = match crate::fs::statfs(file_fds) {
+                Ok(info) => info,
+                Err(error) => return error,
+            };
+            let fields = [
+                info.version,
+                info.struct_size,
+                info.block_size,
+                info.data_blocks,
+                info.free_data_blocks,
+                info.inodes,
+                info.free_inodes,
+                info.visible_files,
+                info.logical_bytes,
+                info.quota_bytes,
+                info.file_limit_bytes,
+                info.unlinked_files,
+                info.open_descriptions,
+                info.open_file_fds,
+            ];
+            let mut bytes = [0u8; 112];
+            for (index, field) in fields.iter().enumerate() {
+                bytes[index * 8..index * 8 + 8].copy_from_slice(&field.to_le_bytes());
+            }
+            match TASKS[CURRENT]
+                .memory
+                .as_mut()
+                .unwrap()
+                .copy_out(args[0], &bytes)
+            {
+                Ok(()) => 0,
+                Err(error) => error,
+            }
+        }
+        #[cfg(file_probe)]
+        1102 => {
+            if args[2] != 0 {
                 return EINVAL;
+            }
+            if args[0] == 4 {
+                return crate::fs::test_reclaims();
+            }
+            let Some(Some(Entry::File(file))) = TASKS[CURRENT].files.get(args[1]) else {
+                return EBADF;
+            };
+            if args[0] == 1 {
+                return alloc::sync::Arc::strong_count(file) as isize;
+            }
+            file.lock().test_info(args[0])
+        }
+        OPEN => {
+            let mut bytes = [0u8; 255];
+            let path = match copy_path(args[0], args[1], &mut bytes) {
+                Ok(path) => path,
+                Err(error) => return error,
             };
             let Some(fd) = (3..16).find(|&fd| TASKS[CURRENT].files[fd].is_none()) else {
                 return EMFILE;
             };
-            let file = match crate::fs::open(name, args[2]) {
+            let Some(cwd) = TASKS[CURRENT].cwd.clone() else {
+                return ENOENT;
+            };
+            let file = match crate::fs::open_at(&cwd, path, args[2]) {
                 Ok(file) => file,
                 Err(error) => return error,
             };
@@ -212,10 +437,12 @@ unsafe fn dispatch_inner(id: usize, args: [usize; 3]) -> isize {
             let Some(entry) = TASKS[CURRENT].files.get_mut(args[0]).and_then(Option::take) else {
                 return EBADF;
             };
-            if matches!(entry, Entry::File(_)) {
+            let file = matches!(entry, Entry::File(_));
+            drop(entry);
+            crate::fs::prune();
+            if file {
                 crate::fs::sync();
             }
-            drop(entry);
             0
         }
         PIPE => {
@@ -274,6 +501,7 @@ unsafe fn dispatch_inner(id: usize, args: [usize; 3]) -> isize {
                 return args[1] as isize;
             }
             TASKS[CURRENT].files[args[1]] = Some(source);
+            crate::fs::prune();
             args[1] as isize
         }
         #[cfg(pipe_probe)]
@@ -295,6 +523,7 @@ unsafe fn dispatch_inner(id: usize, args: [usize; 3]) -> isize {
                     ))
                     .count()
             );
+            crate::task::close_all_files();
             crate::fs::sync();
             crate::println!("RESULT {} session-complete", crate::CASE);
             crate::sbi::shutdown()
@@ -364,7 +593,7 @@ unsafe fn dispatch_inner(id: usize, args: [usize; 3]) -> isize {
                         break;
                     }
                     if length == 255 {
-                        return EINVAL;
+                        return if index == 0 { ENAMETOOLONG } else { EINVAL };
                     }
                     storage[index][length] = byte[0];
                     length += 1;
