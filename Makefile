@@ -29,6 +29,7 @@ host-test:
 	$(PYTHON) scripts/test_build_outputs.py
 	$(PYTHON) scripts/test_unlink_acceptance.py
 	$(PYTHON) scripts/test_directory_acceptance.py
+	$(PYTHON) scripts/test_directory_shell_acceptance.py
 debug: build
 	$(PYTHON) scripts/run.py $(CASE) --debug
 fmt:
