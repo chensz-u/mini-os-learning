@@ -551,6 +551,57 @@ class LaunchConfigurationTests(unittest.TestCase):
                 self.assertEqual(record["build_provenance"]["status"], "invalid")
 
 
+class LaunchElfSnapshotTests(unittest.TestCase):
+    def exercise(self, mutation, fail=False, timeout=False, loader=True):
+        with tempfile.TemporaryDirectory() as folder:
+            root = pathlib.Path(folder)
+            build = root / "build"
+            build.mkdir()
+            elf = build / "kernel.elf"
+            original = b"original launch ELF"
+            elf.write_bytes(original)
+            (build / "kernel.bin").write_bytes(b"loader")
+            logs = root / "tests/logs"
+            logs.mkdir(parents=True)
+            (logs / "regression.kernel.elf").write_bytes(b"stale previous ELF")
+            source = ("import pathlib,sys,time; p=pathlib.Path(sys.argv[1]); " + mutation
+                      + "; print('BOOT OK',flush=True); "
+                      + ("time.sleep(10)" if timeout else "sys.exit(7)" if fail else "sys.exit(0)"))
+            cmd = [sys.executable, "-u", "-c", source, str(elf)]
+            if loader:
+                cmd.append(f"loader,file={build / 'kernel.bin'},addr=0x80200000")
+            with patch.object(runner, "ROOT", root), patch.object(runner, "command", return_value=cmd):
+                if fail or timeout:
+                    with self.assertRaisesRegex(AssertionError, "timeout" if timeout else "QEMU exit 7"):
+                        runner.boot("regression", {"required": ["BOOT OK"], "timeout": 0.3 if timeout else 3})
+                else:
+                    runner.boot("regression", {"required": ["BOOT OK"]})
+            record = json.loads((logs / "regression.run.json").read_text())
+            attempts = list((logs / "attempts").rglob("*.run.json"))
+            self.assertEqual(len(attempts), 1)
+            self.assertEqual(json.loads(attempts[0].read_text()), record)
+            archived = attempts[0].with_name("regression.kernel.elf")
+            if loader:
+                self.assertEqual((logs / "regression.kernel.elf").read_bytes(), original)
+                self.assertEqual(archived.read_bytes(), original)
+                self.assertEqual(runner.sha256_file(archived), record["kernel_sha256"])
+            else:
+                self.assertIsNone(record["kernel_sha256"])
+                self.assertFalse(archived.exists())
+
+    def test_running_process_replacement_keeps_launch_elf(self):
+        self.exercise("p.write_bytes(b'replaced during run')")
+
+    def test_failed_process_deletion_keeps_launch_elf_and_failure_record(self):
+        self.exercise("p.unlink()", fail=True)
+
+    def test_timeout_deletion_keeps_launch_elf_and_timeout_record(self):
+        self.exercise("p.unlink()", timeout=True)
+
+    def test_no_loader_does_not_archive_stale_elf(self):
+        self.exercise("pass", loader=False)
+
+
 class HarnessTests(unittest.TestCase):
     def test_fd_resource_and_phase_evidence(self):
         rules, text = fd_evidence(1)
