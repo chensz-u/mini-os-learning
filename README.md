@@ -59,6 +59,9 @@ M1 为 `v0.1.0` / `lesson-00`—`lesson-07`；M2 为 `v0.2.0` / `lesson-08`—`l
 
 ## 检查与常用命令
 
+离线磁盘可用 `cargo run --locked -p fs-pack --release -- IMAGE --check` 进行只读结构检查；
+应用更新也会先检查临时副本，再修改文件。操作方法与限制见[镜像检查说明](docs/design/offline-image-check.md)。
+
 | 命令 | 目的 |
 | --- | --- |
 | `make doctor` | 工具、固定 Rust/目标、固件摘要 |
