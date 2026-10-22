@@ -4,6 +4,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+mod check;
 mod update;
 
 const BLOCKS: u32 = 65536;
@@ -104,6 +105,12 @@ fn run() -> Result<(), String> {
             .ok_or("usage: fs-pack IMAGE APP_DIR [--force] [--test-fixtures]")?,
     );
     let app_dir = PathBuf::from(args.next().ok_or("missing app directory")?);
+    if app_dir.as_os_str() == "--check" {
+        if args.next().is_some() {
+            return Err("usage: fs-pack IMAGE --check (read-only; no other options)".into());
+        }
+        return check::run(&image_path);
+    }
     let mut force = false;
     let mut fixtures = false;
     let mut update = false;

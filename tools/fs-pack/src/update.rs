@@ -128,6 +128,9 @@ pub fn run(image_path: &Path, app_dir: &Path) -> Result<(), String> {
     std::io::copy(&mut source, &mut copy).map_err(|e| e.to_string())?;
     copy.set_permissions(metadata.permissions())
         .map_err(|e| e.to_string())?;
+    // Validate bytes before easy-fs forms typed references to persisted inodes.
+    // Scan the exact private copy subsequently updated, not a second path read.
+    super::check::file(&mut copy)?;
     let image = Arc::new(Image(Mutex::new(copy)));
     let device: Arc<dyn BlockDevice> = image.clone();
     let filesystem = EasyFileSystem::open(device);

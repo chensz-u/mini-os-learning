@@ -103,6 +103,201 @@ fn update_refuses_data_name_collision_without_changing_image() {
     assert_eq!(fs::read(tmp.image()).unwrap(), before);
 }
 
+#[test]
+fn update_rejects_unowned_allocated_block_before_mutating() {
+    let tmp = Scratch::new("unowned-block");
+    let mut damaged = fs::read(tmp.image()).unwrap();
+    // Fixed 32 MiB layout: data bitmap starts at block 1026; last valid
+    // data bit has no owner in this two-file fixture.
+    let bit = 64493;
+    damaged[1026 * BLOCK_SZ + bit / 8] |= 1 << (bit % 8);
+    fs::write(tmp.image(), &damaged).unwrap();
+    fs::write(tmp.apps().join("hello"), b"\x7fELFreplacement").unwrap();
+    let output = pack(&tmp.image(), &tmp.apps(), &["--update"]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("check: bitmap"));
+    assert_eq!(fs::read(tmp.image()).unwrap(), damaged);
+}
+
+fn check_image(path: &Path) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_fs-pack"))
+        .arg(path)
+        .arg("--check")
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn check_rejects_invalid_enum_in_free_inode_before_it_can_be_reused() {
+    let tmp = Scratch::new("free-type");
+    let mut damaged = fs::read(tmp.image()).unwrap();
+    let offset = 1024 + 3 * 128 + 124;
+    damaged[offset..offset + 4].copy_from_slice(&7u32.to_le_bytes());
+    fs::write(tmp.image(), &damaged).unwrap();
+    // Do not let the old updater reuse this fixture: that would form an
+    // invalid Rust enum reference. The raw checker alone safely proves RED.
+    let output = check_image(&tmp.image());
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("inode type"));
+    fs::write(tmp.apps().join("newapp"), b"\x7fELFnew").unwrap();
+    let output = pack(&tmp.image(), &tmp.apps(), &["--update"]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("inode type"));
+    assert_eq!(fs::read(tmp.image()).unwrap(), damaged);
+}
+
+#[test]
+fn read_only_check_rejects_structural_corruption_without_panicking_or_writing() {
+    let tmp = Scratch::new("check-corruption");
+    let original = fs::read(tmp.image()).unwrap();
+    let root_block = u32::from_le_bytes(original[1028..1032].try_into().unwrap()) as usize;
+    let file_block = u32::from_le_bytes(original[1156..1160].try_into().unwrap()) as usize;
+    let cases: Vec<(&str, usize, Vec<u8>, &str)> = vec![
+        ("header", 0, 0u32.to_le_bytes().to_vec(), "layout"),
+        ("type", 1148, 7u32.to_le_bytes().to_vec(), "inode type"),
+        ("size", 1152, u32::MAX.to_le_bytes().to_vec(), "inode shape"),
+        (
+            "directory-size",
+            1024,
+            1u32.to_le_bytes().to_vec(),
+            "inode shape",
+        ),
+        (
+            "metadata-pointer",
+            1156,
+            1u32.to_le_bytes().to_vec(),
+            "block range",
+        ),
+        (
+            "alias",
+            1156,
+            (root_block as u32).to_le_bytes().to_vec(),
+            "duplicate block",
+        ),
+        (
+            "unused",
+            1160,
+            (file_block as u32).to_le_bytes().to_vec(),
+            "unused pointer",
+        ),
+        ("free-block", 1026 * BLOCK_SZ, vec![0], "bitmap"),
+        ("root-free", BLOCK_SZ, vec![6], "root"),
+        ("orphan-inode", BLOCK_SZ, vec![15], "unreachable"),
+        (
+            "dangling",
+            root_block * BLOCK_SZ + 28,
+            4096u32.to_le_bytes().to_vec(),
+            "unallocated",
+        ),
+        (
+            "cycle",
+            root_block * BLOCK_SZ + 28,
+            0u32.to_le_bytes().to_vec(),
+            "cyclic",
+        ),
+        (
+            "unterminated",
+            root_block * BLOCK_SZ,
+            vec![b'x'; 28],
+            "not terminated",
+        ),
+        ("bad-encoding", root_block * BLOCK_SZ, vec![255], "encoding"),
+        (
+            "duplicate-name",
+            root_block * BLOCK_SZ + 32,
+            original[root_block * BLOCK_SZ..root_block * BLOCK_SZ + 32].to_vec(),
+            "duplicate directory name",
+        ),
+    ];
+    for (name, offset, bytes, message) in cases {
+        let mut damaged = original.clone();
+        damaged[offset..offset + bytes.len()].copy_from_slice(&bytes);
+        fs::write(tmp.image(), &damaged).unwrap();
+        let output = check_image(&tmp.image());
+        assert_eq!(output.status.code(), Some(1), "{name}: {output:?}");
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            error.contains(message) && !error.contains("panicked"),
+            "{name}: {error}"
+        );
+        assert_eq!(
+            fs::read(tmp.image()).unwrap(),
+            damaged,
+            "{name}: modified image"
+        );
+    }
+    fs::write(tmp.image(), &original[..1024]).unwrap();
+    let output = check_image(&tmp.image());
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("32 MiB"));
+}
+
+#[test]
+fn read_only_check_accepts_nested_and_indirect_images_and_detects_bad_parent() {
+    let tmp = Scratch::new("check-valid");
+    let mut app = vec![0x5a; 160 * BLOCK_SZ];
+    app[..4].copy_from_slice(b"\x7fELF");
+    fs::write(tmp.apps().join("large"), &app).unwrap();
+    assert!(pack(&tmp.image(), &tmp.apps(), &["--update"])
+        .status
+        .success());
+    tree(&tmp.image(), "create");
+    let before = fs::read(tmp.image()).unwrap();
+    let output = check_image(&tmp.image());
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(fs::read(tmp.image()).unwrap(), before);
+    let large = (1..4096)
+        .find(|id| {
+            let offset = 1024 + id * 128;
+            u32::from_le_bytes(before[offset..offset + 4].try_into().unwrap()) as usize == app.len()
+        })
+        .unwrap();
+    let inode = 1024 + large * 128;
+    let single = u32::from_le_bytes(before[inode + 116..inode + 120].try_into().unwrap()) as usize;
+    let double = u32::from_le_bytes(before[inode + 120..inode + 124].try_into().unwrap()) as usize;
+    let leaf = u32::from_le_bytes(
+        before[double * BLOCK_SZ..double * BLOCK_SZ + 4]
+            .try_into()
+            .unwrap(),
+    ) as usize;
+    for (offset, value, error) in [
+        (single * BLOCK_SZ, 0, "block range"),
+        (double * BLOCK_SZ, single, "duplicate block"),
+        (double * BLOCK_SZ + 4, leaf, "unused pointer"),
+        (leaf * BLOCK_SZ, 65536, "block range"),
+        (leaf * BLOCK_SZ + 16, leaf, "unused pointer"),
+    ] {
+        let mut damaged = before.clone();
+        damaged[offset..offset + 4].copy_from_slice(&(value as u32).to_le_bytes());
+        fs::write(tmp.image(), &damaged).unwrap();
+        let output = check_image(&tmp.image());
+        assert_eq!(output.status.code(), Some(1), "offset={offset}: {output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(error),
+            "{output:?}"
+        );
+        assert_eq!(fs::read(tmp.image()).unwrap(), damaged);
+    }
+    // Find a real non-root directory inode, then break its persisted parent.
+    let id = (1..4096)
+        .find(|id| {
+            let offset = 1024 + id * 128;
+            before[BLOCK_SZ + id / 8] & (1 << (id % 8)) != 0
+                && u32::from_le_bytes(before[offset + 124..offset + 128].try_into().unwrap()) == 1
+        })
+        .unwrap();
+    let offset = 1024 + id * 128;
+    let block = u32::from_le_bytes(before[offset + 4..offset + 8].try_into().unwrap()) as usize;
+    let mut damaged = before.clone();
+    damaged[block * BLOCK_SZ + 28..block * BLOCK_SZ + 32]
+        .copy_from_slice(&(id as u32).to_le_bytes());
+    fs::write(tmp.image(), &damaged).unwrap();
+    let output = check_image(&tmp.image());
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("parent mismatch"));
+    assert_eq!(fs::read(tmp.image()).unwrap(), damaged);
+}
+
 fn tree(image: &Path, mode: &str) -> Output {
     let output = Command::new(std::env::current_exe().unwrap())
         .args(["--ignored", "--exact", "image_tree_helper", "--nocapture"])
