@@ -53,6 +53,34 @@ def user_program_manifest(build_dir, image):
     names = json.loads(manifest.read_text())
     return [{"name": name, "sha256": sha256_file(app_dir / name)} for name in names]
 
+def build_configuration(binary):
+    """No manifest means unknown, never a guess based on the runner environment."""
+    config = dict.fromkeys(["fork_mode", "mini_os_rounds", "mini_os_fd_rounds",
+                           "mini_os_frame_limit", "mini_os_frame_repeats", "pipe_capacity_bytes"])
+    if binary is None:
+        return config, {"status": "unknown", "reason": "no loader binary"}
+    binary = pathlib.Path(binary)
+    path = binary.parent / "kernel.build.json"
+    if not path.exists():
+        return config, {"status": "unknown", "reason": "no build manifest"}
+    try:
+        raw = path.read_bytes()
+        record = json.loads(raw)
+        values = record["config"]
+        if (record["version"] != 1 or not isinstance(record["case"], str)
+                or record["kernel_sha256"] != sha256_file(binary.with_suffix(".elf"))
+                or record["binary_sha256"] != sha256_file(binary)
+                or set(values) != set(config) or values["fork_mode"] not in ["cow", "eager"]
+                or any(not isinstance(values[k], str) for k in config if k.startswith("mini_os_"))
+                or type(values["pipe_capacity_bytes"]) is not int or values["pipe_capacity_bytes"] <= 0):
+            raise ValueError("build manifest schema/hash mismatch")
+        return values, {"status": "verified", "case": record["case"],
+                        "manifest_sha256": hashlib.sha256(raw).hexdigest(),
+                        "kernel_sha256": record["kernel_sha256"],
+                        "binary_sha256": record["binary_sha256"]}
+    except (OSError, ValueError, KeyError, TypeError):
+        return config, {"status": "invalid", "reason": "unreadable or mismatched build manifest"}
+
 def verify_t17_fault_wait(text):
     """Validate the bounded fault phase; other T17 waits retain their own rules."""
     lines = text.splitlines()
@@ -190,6 +218,8 @@ def boot(case, rules, image=None, stdin=None, suffix=""):
         launch_source={"head":None,"sha256":None,"files":[]}
     launch_programs=user_program_manifest(launch_build,image_path)
     launch_kernel_sha=sha256_file(launch_kernel) if launch_kernel and launch_kernel.is_file() else None
+    config, build_provenance = build_configuration(launch_loaded)
+    config["qemu_timeout_seconds"] = rules.get("timeout", 15)
     proc = subprocess.Popen(launch_command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     timed_out = False
     prefix = b""
@@ -223,15 +253,6 @@ def boot(case, rules, image=None, stdin=None, suffix=""):
     repository = build_dir.parent
     image_sha_after = sha256_file(image_path) if image_path and image_path.is_file() else None
     source = launch_source
-    config = {
-        "fork_mode": os.environ.get("FORK_MODE", "eager" if case in ["T16", "T19"] else "cow"),
-        "mini_os_rounds": os.environ.get("MINI_OS_ROUNDS", "1000"),
-        "mini_os_fd_rounds": os.environ.get("MINI_OS_FD_ROUNDS", "8"),
-        "mini_os_frame_limit": os.environ.get("MINI_OS_FRAME_LIMIT", "0"),
-        "mini_os_frame_repeats": os.environ.get("MINI_OS_FRAME_REPEATS", "2"),
-        "pipe_capacity_bytes": 1024,
-        "qemu_timeout_seconds": rules.get("timeout",15),
-    }
     (logs/f"{case}{suffix}.run.json").write_text(json.dumps({
         "case":case,"phase":rules.get("phase", suffix.lstrip("-")),"command":proc.args,
         "started_utc":started,"ended_utc":datetime.datetime.now(datetime.timezone.utc).isoformat(),
@@ -239,6 +260,7 @@ def boot(case, rules, image=None, stdin=None, suffix=""):
         "user_programs":launch_programs,
         "image":image_path.name if image_path else None,"image_sha256_before":image_sha_before,
         "image_sha256_after":image_sha_after,"config":config,"source":source,
+        "build_provenance":build_provenance,
         "log_sha256":hashlib.sha256((logs/f"{case}{suffix}.log").read_bytes()).hexdigest()},indent=2))
     # Every real launch is immutable evidence, including failures before verification.
     attempt=logs/'attempts'/f"{case}{suffix}"/started.replace(':','-').replace('+','_')
