@@ -12,6 +12,8 @@
 
 本轮分层目录、统一路径和进程 cwd 的**本地完整验收已通过**：T01—T41 与 P01 共 42 个唯一场景、46 次目标启动，另外完成 6 次升级启动、文件 Shell、目录 Shell 双启动持久化和普通内存 Shell 检查；正常应用清单为 29 项。T14 使用默认千轮、T18 默认八轮、T40 目录资源循环 100 轮。GitHub PR #3 首轮 CI 在并行 fs-pack 宿主回收测试中超时；现已串行化该测试组并添加入口回归，最新远程状态见 [PR #3](https://github.com/chensz-u/mini-os-learning/pull/3)。准确结果及限制见[本轮记录](docs/iterations/2026-10-05-directory-path-cwd.md)，接口与操作步骤见[目录设计](docs/design/directory-path-cwd.md)、[ABI](docs/design/syscalls.md)和[目录使用说明](docs/directory-usage.md)。
 
+2026-10-22 补充修复了[缓存同步的锁顺序](docs/iterations/2026-10-22-cache-sync.md)及[普通目录 Shell 验收漏洞](docs/iterations/2026-10-22-directory-shell-contract.md)。缓存修复的本地完整默认回归为 42 场景、46 次启动通过，三个普通 Shell 入口通过；验收器修复另经真实 `python3 -O` 目录 Shell 双启动验证。最终宿主门禁记录 91 项 Rust、65 项 Python 检查通过（另有 2 个供子进程调用的 fixture helper 在默认列表中 ignored），格式与文档检查通过。没有新增 ABI 或磁盘格式，也没有重跑旧镜像升级矩阵；本轮远程 CI 仍待执行，不能引用历史 CI 代替。
+
 ## 快速开始
 
 在 Linux 或 WSL2 的 Linux 终端中执行，工作目录为仓库根。先按[环境说明](docs/environment.md)准备工具，项目固定 Rust `1.85.0` 和 `riscv64gc-unknown-none-elf`。Windows 工具链独立，不需要改已有 Rustlings 环境。

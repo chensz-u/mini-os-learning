@@ -1,7 +1,7 @@
 use super::{BlockDevice, BLOCK_SZ};
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
-use alloc::sync::Arc;
+use alloc::sync::{Arc, Weak};
 use core::alloc::Layout;
 use core::mem::ManuallyDrop;
 use core::ptr::{addr_of, addr_of_mut};
@@ -189,10 +189,33 @@ pub fn get_block_cache(
         .lock()
         .get_block_cache(block_id, block_device)
 }
-/// Sync all block cache to block device
+/// Sync the current cache snapshot; concurrent later writes need another sync.
 pub fn block_cache_sync_all() {
-    let manager = BLOCK_CACHE_MANAGER.lock();
-    for (_, cache) in manager.queue.iter() {
-        cache.lock().sync();
+    // Weak entries leave idle slots evictable, without allocating a snapshot.
+    let mut snapshot: [Option<Weak<Mutex<BlockCache>>>; BLOCK_CACHE_SIZE] =
+        core::array::from_fn(|_| None);
+    {
+        let manager = BLOCK_CACHE_MANAGER.lock();
+        for (entry, (_, cache)) in snapshot.iter_mut().zip(manager.queue.iter()) {
+            *entry = Some(Arc::downgrade(cache));
+        }
+    }
+    for entry in IntoIterator::into_iter(snapshot).flatten() {
+        let cache = {
+            // Serialize upgrade with eviction's strong_count == 1 check. An
+            // upgrade outside this lock could keep an evicted cache alive and
+            // let a later lookup create a second copy of the same dirty block.
+            let _manager = BLOCK_CACHE_MANAGER.lock();
+            entry.upgrade()
+        };
+        if let Some(cache) = cache {
+            // Inode operations can request the manager while holding a cache.
+            // Never hold the manager while waiting on this lock or doing I/O.
+            cache.lock().sync();
+        }
     }
 }
+
+#[cfg(test)]
+#[path = "block_cache_tests.rs"]
+mod tests;
