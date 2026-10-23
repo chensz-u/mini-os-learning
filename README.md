@@ -1,6 +1,6 @@
 # mini-os-learning
 
-使用 Rust 在 QEMU RISC-V64 `virt` 中逐步制作的小型教学操作系统。面向学过一点 C 和计算机组成、正在学习 Rust 的学生，提供 22 章中文教程、18 项实验、可运行历史快照和真实 QEMU 检查。
+使用 Rust 在 QEMU RISC-V64 `virt` 中逐步制作的小型教学操作系统。面向学过一点 C 和计算机组成、正在学习 Rust 的学生，提供 22 章中文教程、19 项实验、可运行历史快照和真实 QEMU 检查。
 
 当前开发版本包含兼容旧 ABI 的[阻塞 waitpid](docs/design/wait-blocking.md)、T14 千轮生命周期、T15 固定种子文件模型、T16 分配失败注入及 T17 等待/唤醒/idle 验证。[L18](labs/L18/README.md)提供独立状态机实现实验；[历史记录](docs/iterations/2026-10-03-blocking-wait.md)区分当轮实际结果和限制。最新带版本标签的发布仍为 v0.4.1；开发分支改进没有另发 Release。串口输入仍轮询，设备错误仍可能 panic。
 
@@ -16,7 +16,9 @@
 
 后续独立批次新增[读取边界修复](docs/iterations/2026-10-22-fs-io-boundary.md)及[离线镜像检查](docs/iterations/2026-10-22-fs-image-check.md)：本地 98 项 Rust、65 项 Python 检查通过，读取边界经过 debug/release 和 7 次定向/Shell 启动；更新工具新增后另完成 8 次升级启动及 1 次普通内存 Shell 启动。最终普通应用仍为 29 项。[PR #5](https://github.com/chensz-u/mini-os-learning/pull/5) 的精确提交 `3e77d98` 已通过主验证及两个历史版本 CI，于 2026-10-22 合并；远程主验证包括完整场景、升级和三个普通 Shell 入口。本地未重复完整 42 场景，也不宣称自动修复坏盘或突然断电恢复。
 
-新的[启动配置归属修复](docs/iterations/2026-10-22-run-provenance.md)将配置与实际 ELF/bin 哈希绑定，避免把运行器环境误记为编译配置；历史构建缺少清单时明确为未知。本地 98 项 Rust、70 项 Python 和 10 次目标启动通过（eager T16、8 次升级、普通 COW Shell），该批尚待独立远程 CI，不沿用 PR #5 的结果。
+新的[启动配置归属修复](docs/iterations/2026-10-22-run-provenance.md)将配置与实际 ELF/bin 哈希绑定，避免把运行器环境误记为编译配置；历史构建缺少清单时明确为未知。本地 98 项 Rust、70 项 Python 和 10 次目标启动通过（eager T16、8 次升级、普通 COW Shell）。[PR #6](https://github.com/chensz-u/mini-os-learning/pull/6) 的精确提交 `7492eb4` 经主验证及两个历史版本 CI 全部通过后，于 2026-10-23 合并。
+
+下一批补充[启动 ELF 快照](docs/iterations/2026-10-23-launch-elf-snapshot.md)和 [L19 独立块归属实验](labs/L19/README.md)。新增保护异常与运行中 ELF 替换的组合回归；[上传前验收记录](docs/iterations/2026-10-23-snapshot-lab-publication.md)分别记录本轮宿主检查、复用已归档内核的真实启动与历史构建证据。这批尚待自己的远程 CI；没有新增内核功能，也没有学生试用效果结论。
 
 ## 快速开始
 
@@ -57,7 +59,7 @@ M1 为 `v0.1.0` / `lesson-00`—`lesson-07`；M2 为 `v0.2.0` / `lesson-08`—`l
 | `easy-fs/`、`tools/fs-pack/` | 固定上游文件系统与专用映像打包器 |
 | `bootloader/` | 已匹配 OpenSBI 固件与授权 |
 | `scripts/`、`tests/` | 宿主构建/运行/检查、断言与真实日志 |
-| `docs/`、`labs/` | 教程、机制设计、演示、L01—L18 实验 |
+| `docs/`、`labs/` | 教程、机制设计、演示、L01—L19 实验 |
 
 机制设计见[内存](docs/design/memory.md)、[进程](docs/design/processes.md)、[文件](docs/design/files.md)、[syscall](docs/design/syscalls.md)，报错先保留第一条关键错误，查[故障排查](docs/troubleshooting.md)。
 
@@ -72,7 +74,7 @@ M1 为 `v0.1.0` / `lesson-00`—`lesson-07`；M2 为 `v0.2.0` / `lesson-08`—`l
 | `make build CASE=T01` | 构建选定场景的 kernel ELF/bin |
 | `make run` | 默认用户 shell，保留已有手动映像 |
 | `make host-test` | 纯逻辑、文件/更新、运行器与构建产物回归 |
-| `make fmt`、`make docs` | 本项目格式、22 章/18 实验、本地链接及标签 |
+| `make fmt`、`make docs` | 本项目格式、22 章/19 实验、本地链接及标签 |
 | `make test` | T01—T41 与 P01 共 42 个唯一 QEMU 场景；含重启阶段共 46 次启动，实际结果见本轮记录 |
 | `make upgrade-test` | 用独立 v0.3 磁盘实测升级程序、保留用户文件和重启读取 |
 | `make test CASE=T08` | 受控页耗尽恢复、同 VA 隔离 |
@@ -156,3 +158,5 @@ rm space.txt
 当前源码新增 `mkdir PATH...`、`rmdir PATH...`、`pwd` 和 Shell 内建 `cd [PATH]`；`ls [PATH]` 列出当前或指定目录，目录显示为 `sub/ 0`，普通文件显示为 `note.txt 5`。`cat`、`writefile`、`rm`、重定向和 exec 共用绝对/相对路径规则。裸程序名先查 cwd，仅名称不存在时回退根；显式路径不回退。`cd` 的管道/重定向组合在创建文件或启动子进程前拒绝。
 
 路径上限 255 字节，名称组件上限 27 字节，目录最多 8 层；支持真实目录上的 `.`、`..`、连续 `/` 及目录尾随 `/`。全树最多 64 个命名文件和目录，普通文件单个 1 MiB、全树逻辑配额 24 MiB，删除但仍打开的对象继续占配额。`df` 的 `visible_files` 仍仅统计根目录普通文件。新内核支持旧平面镜像，旧内核使用新目录树镜像不受支持；更新工具保留子树，同名根目录与程序名冲突时拒绝更新。详见[目录使用说明](docs/directory-usage.md)。
+
+[L19：位图与块归属一致性](labs/L19/README.md)提供独立实现 starter、八项验收、参考解答和一次性镜像观察；这不等于完整坏盘修复，外部学生试用尚未开展。

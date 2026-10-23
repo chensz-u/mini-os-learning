@@ -601,6 +601,33 @@ class LaunchElfSnapshotTests(unittest.TestCase):
     def test_no_loader_does_not_archive_stale_elf(self):
         self.exercise("pass", loader=False)
 
+    def test_protection_probe_uses_launch_archive_after_replacement(self):
+        import kernel_acceptance
+        with tempfile.TemporaryDirectory() as folder:
+            root = pathlib.Path(folder)
+            build = root / "build"
+            build.mkdir()
+            elf = build / "kernel.elf"
+            original = b"original probe ELF"
+            elf.write_bytes(original)
+            (build / "kernel.bin").write_bytes(b"loader")
+            cmd = [sys.executable, "-c",
+                   "import pathlib,sys; pathlib.Path(sys.argv[1]).write_bytes(b'replaced'); print('PROBE')",
+                   str(elf), f"loader,file={build / 'kernel.bin'},addr=0x80200000"]
+
+            def check_probe(case, text, archived):
+                self.assertEqual(case, "T24")
+                self.assertEqual(text.strip(), "PROBE")
+                self.assertNotEqual(archived, elf)
+                self.assertEqual(archived.read_bytes(), original)
+                self.assertEqual(elf.read_bytes(), b"replaced")
+
+            with patch.object(runner, "ROOT", root), patch.object(runner, "command", return_value=cmd), \
+                    patch.object(runner, "verify"), \
+                    patch.object(kernel_acceptance, "verify_probe_elf", side_effect=check_probe) as probe:
+                runner.boot("T24", {"required": ["PROBE"]})
+            probe.assert_called_once()
+
 
 class HarnessTests(unittest.TestCase):
     def test_fd_resource_and_phase_evidence(self):
