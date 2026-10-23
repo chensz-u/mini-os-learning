@@ -217,7 +217,10 @@ def boot(case, rules, image=None, stdin=None, suffix=""):
     except (OSError,subprocess.CalledProcessError):
         launch_source={"head":None,"sha256":None,"files":[]}
     launch_programs=user_program_manifest(launch_build,image_path)
-    launch_kernel_sha=sha256_file(launch_kernel) if launch_kernel and launch_kernel.is_file() else None
+    # A build output can be replaced while the target runs. Hash and archive the
+    # same pre-launch bytes, including when the process fails or times out.
+    launch_kernel_bytes=launch_kernel.read_bytes() if launch_kernel else None
+    launch_kernel_sha=hashlib.sha256(launch_kernel_bytes).hexdigest() if launch_kernel_bytes is not None else None
     config, build_provenance = build_configuration(launch_loaded)
     config["qemu_timeout_seconds"] = rules.get("timeout", 15)
     proc = subprocess.Popen(launch_command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -246,11 +249,9 @@ def boot(case, rules, image=None, stdin=None, suffix=""):
     logs = ROOT / "tests/logs"
     logs.mkdir(parents=True, exist_ok=True)
     (logs / f"{case}{suffix}.log").write_text(text)
-    loaded=next((a.split('loader,file=',1)[1].split(',addr=',1)[0] for a in proc.args if a.startswith('loader,file=')),None)
-    kernel=pathlib.Path(loaded).with_suffix('.elf') if loaded else None
-    if kernel:shutil.copy2(kernel,logs/f"{case}{suffix}.kernel.elf")
-    build_dir = kernel.parent if kernel else ROOT / "build"
-    repository = build_dir.parent
+    archived_kernel=logs/f"{case}{suffix}.kernel.elf"
+    if launch_kernel_bytes is not None:
+        archived_kernel.write_bytes(launch_kernel_bytes)
     image_sha_after = sha256_file(image_path) if image_path and image_path.is_file() else None
     source = launch_source
     (logs/f"{case}{suffix}.run.json").write_text(json.dumps({
@@ -266,6 +267,8 @@ def boot(case, rules, image=None, stdin=None, suffix=""):
     attempt=logs/'attempts'/f"{case}{suffix}"/started.replace(':','-').replace('+','_')
     attempt.mkdir(parents=True,exist_ok=False)
     for leaf in [f"{case}{suffix}.log",f"{case}{suffix}.run.json",f"{case}{suffix}.kernel.elf"]:
+        if leaf.endswith(".kernel.elf") and launch_kernel_bytes is None:
+            continue
         source_file=logs/leaf
         if source_file.is_file():shutil.copy2(source_file,attempt/leaf)
     if readiness_error:
@@ -283,7 +286,7 @@ def boot(case, rules, image=None, stdin=None, suffix=""):
         verify_kernel(case,text)
     if case in ["T24","T25","T26","T27"]:
         from kernel_acceptance import verify_probe_elf
-        verify_probe_elf(case,text,ROOT/"build/kernel.elf")
+        verify_probe_elf(case,text,archived_kernel)
     return text
 
 def run(case,rules):
