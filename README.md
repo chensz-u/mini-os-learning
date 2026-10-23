@@ -14,7 +14,9 @@
 
 2026-10-22 补充修复了[缓存同步的锁顺序](docs/iterations/2026-10-22-cache-sync.md)及[普通目录 Shell 验收漏洞](docs/iterations/2026-10-22-directory-shell-contract.md)。缓存修复的本地完整默认回归为 42 场景、46 次启动通过，三个普通 Shell 入口通过；验收器修复另经真实 `python3 -O` 目录 Shell 双启动验证。该批宿主门禁记录 91 项 Rust、65 项 Python 检查通过（另有 2 个供子进程调用的 fixture helper 在默认列表中 ignored），格式与文档检查通过。[PR #4](https://github.com/chensz-u/mini-os-learning/pull/4) 的精确提交 `50080d5` 已通过主验证及两个历史版本 CI，并于同日合并；远程主验证包括完整 QEMU 集合、升级和三个普通 Shell 入口。各阶段本地证据仍按原记录保留。
 
-后续独立批次新增[读取边界修复](docs/iterations/2026-10-22-fs-io-boundary.md)及[离线镜像检查](docs/iterations/2026-10-22-fs-image-check.md)：本地 98 项 Rust、65 项 Python 检查通过，读取边界经过 debug/release 和 7 次定向/Shell 启动；更新工具新增后另完成 8 次升级启动及 1 次普通内存 Shell 启动。最终普通应用仍为 29 项。该新批次尚待自己的远程 CI，不沿用 PR #4 的通过结果；本地未重跑完整 42 场景，也不宣称自动修复坏盘或突然断电恢复。
+后续独立批次新增[读取边界修复](docs/iterations/2026-10-22-fs-io-boundary.md)及[离线镜像检查](docs/iterations/2026-10-22-fs-image-check.md)：本地 98 项 Rust、65 项 Python 检查通过，读取边界经过 debug/release 和 7 次定向/Shell 启动；更新工具新增后另完成 8 次升级启动及 1 次普通内存 Shell 启动。最终普通应用仍为 29 项。[PR #5](https://github.com/chensz-u/mini-os-learning/pull/5) 的精确提交 `3e77d98` 已通过主验证及两个历史版本 CI，于 2026-10-22 合并；远程主验证包括完整场景、升级和三个普通 Shell 入口。本地未重复完整 42 场景，也不宣称自动修复坏盘或突然断电恢复。
+
+新的[启动配置归属修复](docs/iterations/2026-10-22-run-provenance.md)将配置与实际 ELF/bin 哈希绑定，避免把运行器环境误记为编译配置；历史构建缺少清单时明确为未知。本地 98 项 Rust、70 项 Python 和 10 次目标启动通过（eager T16、8 次升级、普通 COW Shell），该批尚待独立远程 CI，不沿用 PR #5 的结果。
 
 ## 快速开始
 

@@ -496,6 +496,61 @@ class DirectoryShellContractTests(unittest.TestCase):
         rules = json.loads((runner.ROOT / "tests/cases.json").read_text())["T12"]
         self.assertEqual(rules["ordered"][1], help_text)
 
+class LaunchConfigurationTests(unittest.TestCase):
+    def launch(self, metadata=True, damage=None):
+        with tempfile.TemporaryDirectory() as folder:
+            root = pathlib.Path(folder)
+            build = root / "build"
+            build.mkdir()
+            elf, binary = build / "kernel.elf", build / "kernel.bin"
+            elf.write_bytes(b"test eager ELF")
+            binary.write_bytes(b"test eager loader")
+            manifest = {"version": 1, "case": "T19",
+                        "kernel_sha256": runner.sha256_file(elf),
+                        "binary_sha256": runner.sha256_file(binary),
+                        "config": {"fork_mode": "eager", "mini_os_rounds": "17",
+                                   "mini_os_fd_rounds": "3", "mini_os_frame_limit": "4",
+                                   "mini_os_frame_repeats": "1", "pipe_capacity_bytes": 1024}}
+            if metadata:
+                (build / "kernel.build.json").write_text(json.dumps(manifest))
+            if damage == "elf":
+                elf.write_bytes(b"different ELF")
+            if damage == "binary":
+                binary.write_bytes(b"different loader")
+            if damage == "json":
+                (build / "kernel.build.json").write_text("{bad")
+            command = [sys.executable, "-c", "print('BOOT OK')",
+                       f"loader,file={binary},addr=0x80200000"]
+            with patch.object(runner, "ROOT", root), patch.object(runner, "command", return_value=command), \
+                    patch.dict(runner.os.environ, {"FORK_MODE": "cow", "MINI_OS_ROUNDS": "999"}):
+                runner.boot("regression", {"required": ["BOOT OK"]})
+            record = json.loads((root / "tests/logs/regression.run.json").read_text())
+            attempts = list((root / "tests/logs/attempts").rglob("*.run.json"))
+            self.assertEqual(len(attempts), 1)
+            self.assertEqual(json.loads(attempts[0].read_text()), record)
+            return record
+
+    def test_launch_uses_built_configuration_not_parent_environment(self):
+        record = self.launch()
+        self.assertEqual(record["config"]["fork_mode"], "eager")
+        self.assertEqual(record["config"]["mini_os_rounds"], "17")
+        self.assertEqual(record["build_provenance"]["status"], "verified")
+        self.assertEqual(record["build_provenance"]["case"], "T19")
+
+    def test_historical_kernel_without_manifest_is_unknown(self):
+        record = self.launch(metadata=False)
+        self.assertIsNone(record["config"]["fork_mode"])
+        self.assertIsNone(record["config"]["pipe_capacity_bytes"])
+        self.assertEqual(record["build_provenance"]["status"], "unknown")
+
+    def test_stale_or_corrupt_manifest_never_labels_kernel(self):
+        for damage in ["elf", "binary", "json"]:
+            with self.subTest(damage=damage):
+                record = self.launch(damage=damage)
+                self.assertIsNone(record["config"]["fork_mode"])
+                self.assertEqual(record["build_provenance"]["status"], "invalid")
+
+
 class HarnessTests(unittest.TestCase):
     def test_fd_resource_and_phase_evidence(self):
         rules, text = fd_evidence(1)

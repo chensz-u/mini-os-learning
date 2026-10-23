@@ -3,11 +3,34 @@ import json
 import pathlib
 import tempfile
 import unittest
+from unittest.mock import patch
+import build as builder
 
 from build import copy_generated, prune_apps, NORMAL_FILE_PROGRAMS
 
 
 class BuildOutputTests(unittest.TestCase):
+    def test_build_record_binds_artifacts_and_passed_compile_environment(self):
+        with patch.object(builder, "BUILD", self.root):
+            (self.root / "kernel.elf").write_bytes(b"ELF")
+            (self.root / "kernel.bin").write_bytes(b"loader")
+            builder.record_build("T16", {"FORK_MODE": "eager", "MINI_OS_ROUNDS": "17"})
+            record = json.loads((self.root / "kernel.build.json").read_text())
+            self.assertEqual(record["case"], "T16")
+            self.assertEqual(record["config"]["fork_mode"], "eager")
+            self.assertEqual(record["config"]["mini_os_rounds"], "17")
+            self.assertEqual(record["config"]["mini_os_fd_rounds"], "8")
+            self.assertEqual(record["kernel_sha256"], builder.hashlib.sha256(b"ELF").hexdigest())
+            self.assertEqual(record["binary_sha256"], builder.hashlib.sha256(b"loader").hexdigest())
+
+    def test_build_record_rejects_symlink_before_writing(self):
+        outside = self.root / "outside"
+        outside.write_bytes(b"preserve")
+        (self.root / "kernel.build.json").symlink_to(outside)
+        with patch.object(builder, "BUILD", self.root), self.assertRaises(ValueError):
+            builder.record_build("shell", {"FORK_MODE": "cow"})
+        self.assertEqual(outside.read_bytes(), b"preserve")
+
     def test_normal_manifest_contains_only_29_supported_apps(self):
         self.assertEqual(len(NORMAL_FILE_PROGRAMS), 29)
         self.assertEqual(NORMAL_FILE_PROGRAMS[-5:], ("rm", "df", "mkdir", "rmdir", "pwd"))
