@@ -92,6 +92,22 @@ fn paths() {
     assert_eq!(dm("file"), -17);
     assert_eq!(dr("file"), -20);
     assert_eq!(unlink("sub"), -21);
+    let before = stats();
+    for path in ["/", "///", "/.", "/.."] {
+        let result = unlink(path);
+        let rmdir = dr("/");
+        let after = stats();
+        let now = current();
+        let inode = identity(path);
+        line(format_args!("USER directory root-unlink path={} result={} rmdir={} inode={} cwd_before={} cwd_after={} blocks_before={} blocks_after={} inodes_before={} inodes_after={} logical_before={} logical_after={}\n", path, result, rmdir, inode, id, now, before.free_data_blocks, after.free_data_blocks, before.free_inodes, after.free_inodes, before.logical_bytes, after.logical_bytes));
+        assert_eq!(result, -21);
+        assert_eq!(rmdir, -16);
+        assert_eq!(inode, 0);
+        assert_eq!(now, id);
+        restored(before);
+        cwd("/da");
+        content("file", b"content");
+    }
     assert_eq!(dr("."), -22);
     assert_eq!(dr(".."), -22);
     assert_eq!(dr("/"), -16);

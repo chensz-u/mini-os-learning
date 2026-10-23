@@ -543,11 +543,11 @@ pub fn unlink(name: &str) -> Result<(), isize> {
     unlink_from(&root, name)
 }
 pub fn unlink_at(cwd: &Arc<Inode>, path: &str) -> Result<(), isize> {
-    let (dir, name) = parent(cwd, path)?;
     let inode = resolve(cwd, path)?;
     if inode.is_dir() {
         return Err(mini_abi::EISDIR);
     }
+    let (dir, name) = parent(cwd, path)?;
     unlink_from(&dir, name)
 }
 fn unlink_from(dir: &Arc<Inode>, name: &str) -> Result<(), isize> {
@@ -841,6 +841,29 @@ mod tests {
         drop(new);
         unlink("held").unwrap();
         assert_eq!(statfs(0).unwrap(), baseline);
+    }
+
+    #[test]
+    fn unlink_root_aliases_reject_directory_without_side_effects() {
+        let _serial = TEST_LOCK.lock();
+        let disk: Arc<dyn BlockDevice> =
+            Arc::new(MemoryDisk(Mutex::new(vec![0; 32 * 1024 * 1024])));
+        let fs = EasyFileSystem::create(disk, 65536, 1);
+        *ROOT.lock() = Some(Arc::new(EasyFileSystem::root_inode(&fs)));
+        let root = root();
+        mkdir_at(&root, "a").unwrap();
+        let cwd = resolve(&root, "a").unwrap();
+        let before = statfs(0).unwrap();
+        for path in ["/", "///", "/.", "/.."] {
+            assert_eq!(unlink_at(&cwd, path), Err(mini_abi::EISDIR), "{path}");
+            assert_eq!(statfs(0).unwrap(), before, "{path}");
+            assert_eq!(resolve(&cwd, path).unwrap().inode_id(), 0);
+            assert_eq!(rmdir_at(&cwd, "/", |_| false), Err(mini_abi::EBUSY));
+            let mut name = [0; 255];
+            let len = cwd_path(&cwd, &mut name).unwrap();
+            assert_eq!(&name[..len], b"/a");
+        }
+        rmdir_at(&root, "a", |_| false).unwrap();
     }
 
     #[test]

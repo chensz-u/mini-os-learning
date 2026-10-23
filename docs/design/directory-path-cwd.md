@@ -20,7 +20,7 @@
 
 READDIRAT 的 a0 指向 48 字节请求，a1=48，a2=1。请求六个 u64 为 path_ptr、path_len、start、out_ptr、capacity、reserved(0)。条目 48 字节：name[32]、kind:u64（1 文件、2 目录）、size:u64（目录为 0）。容量不超过 64，返回数量，0 表示结束；start 是可见名称索引；跨调用不是快照，修改可能改变后续位置。`.` 枚举当前目录。输出验证先于写回，无内部父条目。
 
-新 errno：EIO=-5、EBUSY=-16、EEXIST=-17、ENOTDIR=-20、EISDIR=-21、ERANGE=-34、ENAMETOOLONG=-36、ENOTEMPTY=-39。深度/路径/分量超限 ENAMETOOLONG，非法字符/空路径 EINVAL，损坏父关系 EIO。root rmdir EBUSY；显式点分量删除 EINVAL。
+新 errno：EIO=-5、EBUSY=-16、EEXIST=-17、ENOTDIR=-20、EISDIR=-21、ERANGE=-34、ENAMETOOLONG=-36、ENOTEMPTY=-39。深度/路径/分量超限 ENAMETOOLONG，非法字符/空路径 EINVAL，损坏父关系 EIO。root rmdir EBUSY；RMDIR 的显式点分量删除 EINVAL。UNLINK 对目录一律 EISDIR，包括 `/`、`///`、`/.`、`/..` 等根目录拼写，失败不改变目录内容或 cwd。
 
 全树名称上限 64（含目录，不含根和内部父记录）；普通文件单个 1 MiB、总逻辑 24 MiB，包含已删除但仍打开文件且不重复计数。目录只消耗物理空间。STATFS V1 不变：visible_files 为根普通文件数，logical_bytes 为全树普通文件及删除打开对象总量。遍历有节点数/深度/循环限制。
 

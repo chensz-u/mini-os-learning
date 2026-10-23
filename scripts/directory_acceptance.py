@@ -29,7 +29,7 @@ def verify(case,text,rules):
             if line.startswith('USER directory '):
                 kind=line.split()[2];fields=record(line,'USER directory '+kind)
                 sequence.append(kind+(':'+str(fields['stage']) if kind in ['event','process'] else ''))
-        expected_sequence=['event:'+x for x in expected[:4]]+['enumeration']+['event:'+x for x in expected[4:7]]+['boundaries']
+        expected_sequence=['event:'+x for x in expected[:4]]+['enumeration']+['root-unlink']*4+['event:'+x for x in expected[4:7]]+['boundaries']
         cursor=7
         for kind in ['normal','failed','exec','fault']:
             count=6 if kind in ['failed','exec'] else 5
@@ -40,6 +40,16 @@ def verify(case,text,rules):
         require(all(set(e)=={'stage','pid','inode','cwd','users','result'} for e in events),'T39 fields')
         require([e['result'] for e in events[:4]]==[-2,-20,-20,-20],'T39 intermediate component semantics')
         require(all(e['cwd']==e['inode'] and e['inode']>0 for e in events[:5]),'T39 actual cwd identity')
+        root_unlinks=rows(lines,'USER directory root-unlink')
+        require([e.get('path') for e in root_unlinks]==['/','///','/.','/..'],'T39 root unlink aliases')
+        fields={'path','result','rmdir','inode','cwd_before','cwd_after','blocks_before','blocks_after','inodes_before','inodes_after','logical_before','logical_after'}
+        for item in root_unlinks:
+            require(set(item)==fields,'T39 root unlink fields')
+            require(item['result']==-21 and item['rmdir']==-16 and item['inode']==0,'T39 root unlink errno/type')
+            require(item['cwd_before']==item['cwd_after']==events[3]['cwd'],'T39 root unlink cwd unchanged')
+            for key in ['blocks','inodes','logical']:
+                require(isinstance(item[key+'_before'],int) and item[key+'_before']>=0 and
+                        item[key+'_before']==item[key+'_after']==root_unlinks[0][key+'_before'],'T39 root unlink resources unchanged')
         require(events[4]['users']==1 and events[4]['result']==-16,'T39 live cwd deletion')
         require(events[5]['users']==0 and events[5]['result']==0 and events[5]['inode']==events[4]['inode'],'T39 last cwd release')
         bounds=rows(lines,'USER directory boundaries');require(bounds==[dict(depth=8,ninth=-36,path=255,component=27,crosspage=0,truncated=-14,partial=-2,enumcross=1,enumfault=-14,enumtail='unchanged',enumoutcross=1,cwdoutcross=1)],'T39 bounded/crosspage path ABI')

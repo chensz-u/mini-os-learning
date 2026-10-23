@@ -17,7 +17,10 @@ class DirectoryEvidenceTests(unittest.TestCase):
         lines=[]
         def event(stage,pid,inode,cwd,users,result):lines.append(f'USER directory event stage={stage} pid={pid} inode={inode} cwd={cwd} users={users} result={result}')
         for stage,result in [('missing/../file',-2),('file/../file',-20),('file/child',-20),('file/',-20)]:event(stage,1,40,40,1,result)
-        lines.append('USER directory enumeration names=sub,file kinds=2,1 sizes=0,7 internal=0 tail=unchanged page=1 end=0 malformed=-22 pointer=-14');event('busy-self',1,41,41,1,-16);event('released-self',1,41,40,0,0);event('paths-complete',1,0,0,1,0)
+        lines.append('USER directory enumeration names=sub,file kinds=2,1 sizes=0,7 internal=0 tail=unchanged page=1 end=0 malformed=-22 pointer=-14')
+        for path in ['/', '///', '/.', '/..']:
+            lines.append(f'USER directory root-unlink path={path} result=-21 rmdir=-16 inode=0 cwd_before=40 cwd_after=40 blocks_before=99 blocks_after=99 inodes_before=88 inodes_after=88 logical_before=7 logical_after=7')
+        event('busy-self',1,41,41,1,-16);event('released-self',1,41,40,0,0);event('paths-complete',1,0,0,1,0)
         lines.append('USER directory boundaries depth=8 ninth=-36 path=255 component=27 crosspage=0 truncated=-14 partial=-2 enumcross=1 enumfault=-14 enumtail=unchanged enumoutcross=1 cwdoutcross=1')
         for child,(kind,status) in enumerate([('normal',71),('failed',72),('exec',73),('fault',-11)],10):
             lines.append(f'USER directory process stage={kind} parent=1 child={child} inode=42 status={status}')
@@ -34,6 +37,27 @@ class DirectoryEvidenceTests(unittest.TestCase):
         variants=[text.replace('enumoutcross=1','enumoutcross=0'),text.replace('cwdoutcross=1','cwdoutcross=0'),'RESULT T39 complete\n'+text.replace('RESULT T39 complete',''),text.replace('kinds=2,1','kinds=1,1'),text.replace('names=sub,file','names=sub'),text.replace('enumtail=unchanged enumoutcross=1 cwdoutcross=1','enumtail=modified'),text.replace('USER directory process stage=normal parent=1 child=10 inode=42 status=71\n','',1)+'\nUSER directory process stage=normal parent=1 child=10 inode=42 status=71',text.replace('stage=file/../file pid=1 inode=40 cwd=40 users=1 result=-20','stage=file/../file pid=1 inode=40 cwd=40 users=1 result=0'),text.replace('stage=parent-after-wait pid=1 inode=42 cwd=42','stage=parent-after-wait pid=1 inode=42 cwd=43',1),text.replace('stage=exec-child pid=12 inode=43 cwd=43','stage=exec-child pid=12 inode=0 cwd=0'),text.replace('stage=busy-self pid=1 inode=41 cwd=41 users=1 result=-16','stage=busy-self pid=1 inode=41 cwd=41 users=1 result=0'),text.replace('[wait] resumed parent=1 result=10','[wait] resumed parent=1 result=99'),text.replace('parent=0 inode=45 cwd=45','parent=0 inode=45 cwd=0'),text.replace('frames_after=10','frames_after=11')]
         for bad in variants:
             with self.assertRaises(AssertionError):accept.verify('T39',bad,{})
+    def test_root_unlink_errno_identity_resources_and_stage(self):
+        text=self.paths();accept.verify('T39',text,{})
+        records=[line for line in text.splitlines() if line.startswith('USER directory root-unlink ')]
+        first=records[0]+'\n'
+        variants=[
+            text.replace('path=/ result=-21','path=/ result=-16'),
+            text.replace('path=/ result=-21','path=/ result=-210'),
+            text.replace('rmdir=-16 inode=0','rmdir=-21 inode=0',1),
+            text.replace('rmdir=-16 inode=0','rmdir=-16 inode=1',1),
+            text.replace('cwd_before=40 cwd_after=40','cwd_before=40 cwd_after=41',1),
+            text.replace('cwd_before=40 cwd_after=40','cwd_before=41 cwd_after=41',1),
+            text.replace('blocks_before=99 blocks_after=99','blocks_before=99 blocks_after=98',1),
+            text.replace('inodes_before=88 inodes_after=88','inodes_before=88 inodes_after=87',1),
+            text.replace('logical_before=7 logical_after=7','logical_before=7 logical_after=8',1),
+            text.replace(first,''), text.replace(first,first+first),
+            first+text.replace(first,''),
+            text.replace(records[0],records[1],1),
+        ]
+        for i,bad in enumerate(variants):
+            with self.subTest(i=i),self.assertRaises(AssertionError):accept.verify('T39',bad,{})
+
     def test_exact_resource_full_quota_failure_and_retry(self):
         text=self.space();accept.verify('T40',text,{})
         with self.assertRaises(AssertionError):accept.verify('T40',text+'\n[fault] directoryspace cause=13 pc=0x1 address=0x0',{})

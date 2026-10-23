@@ -18,7 +18,9 @@
 
 新的[启动配置归属修复](docs/iterations/2026-10-22-run-provenance.md)将配置与实际 ELF/bin 哈希绑定，避免把运行器环境误记为编译配置；历史构建缺少清单时明确为未知。本地 98 项 Rust、70 项 Python 和 10 次目标启动通过（eager T16、8 次升级、普通 COW Shell）。[PR #6](https://github.com/chensz-u/mini-os-learning/pull/6) 的精确提交 `7492eb4` 经主验证及两个历史版本 CI 全部通过后，于 2026-10-23 合并。
 
-下一批补充[启动 ELF 快照](docs/iterations/2026-10-23-launch-elf-snapshot.md)和 [L19 独立块归属实验](labs/L19/README.md)。新增保护异常与运行中 ELF 替换的组合回归；[上传前验收记录](docs/iterations/2026-10-23-snapshot-lab-publication.md)分别记录本轮宿主检查、复用已归档内核的真实启动与历史构建证据。这批尚待自己的远程 CI；没有新增内核功能，也没有学生试用效果结论。
+后续补充[启动 ELF 快照](docs/iterations/2026-10-23-launch-elf-snapshot.md)和 [L19 独立块归属实验](labs/L19/README.md)。新增保护异常与运行中 ELF 替换的组合回归；[上传前验收记录](docs/iterations/2026-10-23-snapshot-lab-publication.md)区分宿主检查、复用已归档内核的真实启动与历史构建证据。[PR #7](https://github.com/chensz-u/mini-os-learning/pull/7) 的精确提交 `194deac` 经三项 CI 全部成功后于 2026-10-23 合并，主验证包含 42 场景、升级及三个普通 Shell 入口；没有学生试用效果结论。
+
+当前另有[根目录 UNLINK 错误码修复](docs/iterations/2026-10-23-unlink-root.md)：统一根目录不同拼写的 EISDIR 返回，保留 RMDIR 的 EBUSY 约定。该独立批次的本地和远程结果分别记录，不沿用 PR #7 的通过状态。
 
 ## 快速开始
 
