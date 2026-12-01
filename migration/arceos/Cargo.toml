@@ -9,6 +9,7 @@ publish = false
 [features]
 user-shell = []
 disk-shell = ["user-shell", "dep:axdriver", "dep:easy-fs", "dep:spin"]
+disk-io-audit = ["disk-shell"]
 kernel-trap-audit = []
 allocation-audit = ["axalloc/minios-fault-injection"]
 eager-fork = []

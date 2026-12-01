@@ -66,10 +66,12 @@ def compare(reports):
         raise ValueError('directory and file did not allocate expected resources')
 
 
-def fresh_image(packer, target, image, apps):
+def fresh_image(packer, target, image, apps, initial=None):
     with tempfile.TemporaryDirectory(prefix='apps-', dir=image.parent) as tmp:
         for name in apps:
             shutil.copyfile(target / 'apps/riscv64gc-unknown-none-elf/release' / name, Path(tmp) / name)
+        if initial is not None:
+            shutil.copyfile(target / 'apps/riscv64gc-unknown-none-elf/release' / initial, Path(tmp) / 'io-init')
         subprocess.run([packer, image, tmp], check=True)
 
 
@@ -79,37 +81,51 @@ def validate_private_image(image):
         raise ValueError('expected a private 32 MiB regular image')
 
 
+def build(feature, log_path):
+    cache = Path(os.getenv('MINIOS_ARCEOS_CACHE', Path.home() / '.cache/minios-arceos'))
+    target = Path(os.getenv('MINIOS_ARCEOS_TARGET', cache / 'target'))
+    env = dict(os.environ, MINIOS_ARCEOS_FEATURES=feature, MINIOS_HEAP_ROUNDS='1', MINI_OS_FD_ROUNDS='8')
+    with log_path.open('wb') as log:
+        subprocess.run(['bash', 'migration/arceos/build.sh'], cwd=ROOT, env=env, check=True, stdout=log, stderr=subprocess.STDOUT)
+        subprocess.run(['bash', 'migration/arceos/env.sh', 'cargo', 'build', '--locked', '-p', 'fs-pack',
+                        '--release', '--target-dir', target / 'host'], cwd=ROOT, env=env, check=True, stdout=log, stderr=subprocess.STDOUT)
+    return target, target / 'host/release/fs-pack'
+
+
+def disk_directory(out):
+    disks = out / 'disks'
+    if disks.is_symlink() or out.resolve() != out:
+        raise ValueError('refusing redirected disk directory')
+    disks.mkdir(exist_ok=True)
+    return disks
+
+
+def qemu(binary, image):
+    validate_private_image(image)
+    if digest(FIRMWARE) != FIRMWARE_SHA256:
+        raise ValueError('OpenSBI digest mismatch')
+    return ['qemu-system-riscv64', '-machine', 'virt', '-m', '128M', '-smp', '1',
+            '-bios', str(FIRMWARE), '-device', f'loader,file={binary},addr=0x80200000',
+            '-drive', f'if=none,file={image},format=raw,id=minios',
+            '-device', 'virtio-blk-device,drive=minios', '-nographic', '-no-reboot']
+
+
 def main(check=False):
     out = ROOT / 'build/arceos'
     out.mkdir(parents=True, exist_ok=True)
-    target = Path(os.getenv('MINIOS_ARCEOS_TARGET', Path(os.getenv('MINIOS_ARCEOS_CACHE', Path.home() / '.cache/minios-arceos')) / 'target'))
-    env = dict(os.environ, MINIOS_ARCEOS_FEATURES='disk-shell', MINIOS_HEAP_ROUNDS='1')
     record = dict(status='building', boots=[], apps=list(APPS),
                   started_utc=datetime.datetime.now(datetime.timezone.utc).isoformat())
     result = out / 'disk-shell-result.json'
     result.write_text(json.dumps(record, indent=2))
     try:
-        with (out / 'disk-shell-build.log').open('wb') as log:
-            subprocess.run(['bash', 'migration/arceos/build.sh'], cwd=ROOT, env=env, check=True, stdout=log, stderr=subprocess.STDOUT)
-            subprocess.run(['bash', 'migration/arceos/env.sh', 'cargo', 'build', '--locked', '-p', 'fs-pack',
-                            '--release', '--target-dir', target / 'host'], cwd=ROOT, env=env, check=True, stdout=log, stderr=subprocess.STDOUT)
-        packer = target / 'host/release/fs-pack'
-        disks = out / 'disks'
-        if disks.is_symlink() or out.resolve() != out:
-            raise ValueError('refusing redirected disk directory')
-        disks.mkdir(exist_ok=True)
+        target, packer = build('disk-shell', out / 'disk-shell-build.log')
+        disks = disk_directory(out)
         directory = Path(tempfile.mkdtemp(prefix='check-', dir=disks)) if check else disks
         image = directory / 'shell.img'
         if not image.exists() and not image.is_symlink():
             fresh_image(packer, target, image, APPS)
-        validate_private_image(image)
         binary = out / 'arceos_riscv64-qemu-virt.bin'
-        if digest(FIRMWARE) != FIRMWARE_SHA256:
-            raise ValueError('OpenSBI digest mismatch')
-        command = ['qemu-system-riscv64', '-machine', 'virt', '-m', '128M', '-smp', '1',
-                   '-bios', str(FIRMWARE), '-device', f'loader,file={binary},addr=0x80200000',
-                   '-drive', f'if=none,file={image},format=raw,id=minios',
-                   '-device', 'virtio-blk-device,drive=minios', '-nographic', '-no-reboot']
+        command = qemu(binary, image)
         record.update(command=command, image=str(image.relative_to(ROOT)), elf_sha256=digest(binary.with_suffix('.elf')),
                       binary_sha256=digest(binary), firmware_sha256=FIRMWARE_SHA256)
         if check:

@@ -28,18 +28,39 @@ use std::{println, thread, vec::Vec};
 #[cfg(feature = "user-shell")]
 #[unsafe(no_mangle)]
 fn main() {
+    let initial = if cfg!(feature = "disk-io-audit") {
+        "io-init"
+    } else {
+        "shell"
+    };
     #[cfg(feature = "disk-shell")]
     let image = {
         disk::mount().expect("mount MiniOS disk");
         println!("MINIOS ARCEOS mounted easy-fs blocks=65536 size=512");
-        storage::read_program("shell").expect("load disk Shell")
+        storage::read_program(initial).expect("load initial disk program")
     };
     #[cfg(not(feature = "disk-shell"))]
     let image = include_bytes!(concat!(env!("MINIOS_SHELL_APP_DIR"), "/shell"));
-    let (_, status, _) = process::supervise("shell", image.as_slice(), Some(0));
+    #[cfg(feature = "disk-io-audit")]
+    {
+        // ArceOS keeps backing storage for its global child-event and exit queues.
+        // Exercise the real queues before the guest records its strict I/O baseline.
+        let warm = include_bytes!(concat!(env!("OUT_DIR"), "/process-specific.elf"));
+        let cold = userspace::resources();
+        process::run("io-queue-warmup", warm);
+        let first = userspace::resources();
+        process::run("io-queue-repeat", warm);
+        let second = userspace::resources();
+        assert_eq!(first, second, "second fork/wait changed warmed resources");
+        println!(
+            "MINIOS ARCEOS io queues cold_pages={} cold_heap={} warm_pages={} warm_heap={} repeat_pages={} repeat_heap={}",
+            cold.0, cold.1, first.0, first.1, second.0, second.1
+        );
+    }
+    let (_, status, _) = process::supervise(initial, image.as_slice(), Some(0));
     #[cfg(feature = "disk-shell")]
     disk::sync().expect("flush MiniOS disk");
-    println!("MINIOS ARCEOS shell stopped status={status}");
+    println!("MINIOS ARCEOS {initial} stopped status={status}");
 }
 
 #[cfg(not(feature = "user-shell"))]

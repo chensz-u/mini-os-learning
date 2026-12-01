@@ -440,9 +440,11 @@ fn user_exception(frame: &TrapFrame, cause: usize, value: usize) -> bool {
     assert_eq!(frame.sstatus.bits() & (1 << 8), 0);
     let current = axtask::current();
     let user = current.task_ext();
-    let status = match cause {
-        2 => -4,
-        3 => -5,
+    // Original MiniOS programs observe -11 through waitpid for synchronous user
+    // exceptions. Standalone ArceOS teaching probes distinguish SIGILL and SIGTRAP.
+    let status = match (cfg!(feature = "user-shell"), cause) {
+        (false, 2) => -4,
+        (false, 3) => -5,
         _ => -11,
     };
     user.completion.exception.store(cause, Ordering::Relaxed);

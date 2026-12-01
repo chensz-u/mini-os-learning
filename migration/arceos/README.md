@@ -64,4 +64,6 @@ ArceOS 的 `axstd::process::exit` 关闭整机，不可用作用户进程 exit�
 
 验收入口 `python3 migration/arceos/disk_shell.py --check` 每次新建测试镜像，通过三个独立 QEMU 进程检查创建、重启读回、删除和空间回收。旧工作区的手动镜像有独立路径。[磁盘迁移记录](../../docs/iterations/2026-12-01-arceos-disk-shell.md)
 
+文件描述符与阻塞管道的目标系统验收使用 `python3 migration/arceos/io_audit.py`。可用 `--case fd` 或 `--case pipe` 选择其一。[生命周期记录](../../docs/iterations/2026-12-01-arceos-io-lifecycle.md)
+
 详细步骤见 [迁移计划](../../docs/plans/2026-11-09-arceos-migration.md)。

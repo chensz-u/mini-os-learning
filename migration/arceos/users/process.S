@@ -126,6 +126,11 @@ remaining_children:
 child:
     addi sp, sp, -512
     li s3, 10000
+.if MODE == 4
+    li a7, 172
+    ecall
+    mv s4, a0
+.endif
 .if MODE == 3
     j child_done
 .endif
@@ -135,9 +140,10 @@ await_parent:
     mv t1, a0
 1:  beqz t1, child_again
 .if MODE == 4
+    ld t2, 0(t0)
+    bne t2, s4, 2f
     ld t2, 8(t0)
-    li t3, -1
-    beq t2, t3, child_done
+    beqz t2, child_done
 .else
     ld t2, 0(t0)
     bne t2, s0, 2f

@@ -39,6 +39,8 @@ jobs:
         with:
           submodules: true
           persist-credentials: false
+      - name: Use crates.io on the hosted runner
+        run: mv .cargo/config.toml "$RUNNER_TEMP/minios-local-registry.toml"
       - name: RISC-V tools and locked migration toolchain
         run: |
           sudo apt-get update -qq
@@ -81,6 +83,15 @@ jobs:
           mkdir -p build/arceos-ci/disk
           for path in build/arceos/disk-shell-*.log build/arceos/disk-shell-result.json; do
             if test -f "$path"; then mv "$path" build/arceos-ci/disk/; fi
+          done
+          exit "$status"
+      - name: Verify original fd and pipe lifecycle programs on ArceOS
+        run: |
+          status=0
+          python3 migration/arceos/io_audit.py || status=$?
+          mkdir -p build/arceos-ci/io
+          for path in build/arceos/io-audit-*.log build/arceos/io-audit-*-result.json; do
+            if test -f "$path"; then mv "$path" build/arceos-ci/io/; fi
           done
           exit "$status"
       - uses: actions/upload-artifact@v4

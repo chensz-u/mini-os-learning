@@ -7,6 +7,9 @@ autobins = false
 
 [workspace]
 
+[features]
+io-audit = []
+
 [dependencies]
 mini-user = { path = "../../../user" }
 learning-core = { path = "../../../learning-core" }
@@ -86,3 +89,28 @@ path = "../../../user/src/bin/free.rs"
 [[bin]]
 name = "ps"
 path = "../../../user/src/bin/ps.rs"
+
+[[bin]]
+name = "pipe_lifecycle"
+path = "../../../user/src/bin/pipe_lifecycle.rs"
+required-features = ["io-audit"]
+
+[[bin]]
+name = "pipe_exec_check"
+path = "../../../user/src/bin/pipe_exec_check.rs"
+required-features = ["io-audit"]
+
+[[bin]]
+name = "fd_lifecycle"
+path = "../../../user/src/bin/fd_lifecycle.rs"
+required-features = ["io-audit"]
+
+[[bin]]
+name = "fd_exec_check"
+path = "../../../user/src/bin/fd_exec_check.rs"
+required-features = ["io-audit"]
+
+[[bin]]
+name = "fault"
+path = "../../../user/src/bin/fault.rs"
+required-features = ["io-audit"]

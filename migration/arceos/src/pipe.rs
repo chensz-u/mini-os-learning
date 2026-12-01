@@ -9,6 +9,11 @@ const CAPACITY: usize = 1024;
 const PIPE_LIMIT: usize = 6;
 static ACTIVE: AtomicUsize = AtomicUsize::new(0);
 
+#[cfg(feature = "disk-io-audit")]
+pub fn active() -> isize {
+    ACTIVE.load(Ordering::Relaxed) as isize
+}
+
 struct Ring {
     bytes: [u8; CAPACITY],
     head: usize,
