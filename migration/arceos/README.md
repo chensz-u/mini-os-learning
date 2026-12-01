@@ -60,7 +60,7 @@ ArceOS 的 `axstd::process::exit` 关闭整机，不可用作用户进程 exit�
 
 ## 从磁盘运行 Shell
 
-在仓库根目录执行 `python3 migration/arceos/disk_shell.py`。首次启动会在 `build/arceos/disks/shell.img` 创建专用的 32 MiB easy-fs 镜像，写入 18 个普通应用和空的 `note.txt`。以后启动复用该文件，修改会保留。普通应用更新后，已有镜像继续使用原有的程序。
+在仓库根目录执行 `python3 migration/arceos/disk_shell.py`。首次启动会在 `build/arceos/disks/shell.img` 创建专用的 32 MiB easy-fs 镜像，按原系统普通应用清单写入 29 个程序和空的 `note.txt`。以后启动复用该文件，修改会保留。普通应用更新后，已有镜像继续使用原有的程序。
 
 验收入口 `python3 migration/arceos/disk_shell.py --check` 每次新建测试镜像，通过三个独立 QEMU 进程检查创建、重启读回、删除和空间回收。旧工作区的手动镜像有独立路径。[磁盘迁移记录](../../docs/iterations/2026-12-01-arceos-disk-shell.md)
 

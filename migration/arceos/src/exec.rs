@@ -5,11 +5,13 @@ use axhal::context::TrapFrame;
 use core::sync::atomic::Ordering;
 use std::println;
 
-pub(crate) fn exec_prepare(
-    pid: usize,
-    pointer: usize,
-    length: usize,
-) -> Result<(UserMemory, TrapFrame), isize> {
+pub(crate) struct PreparedProgram {
+    pub space: UserMemory,
+    pub frame: TrapFrame,
+    pub name: [u8; 32],
+}
+
+fn exec_prepare(pid: usize, pointer: usize, length: usize) -> Result<PreparedProgram, isize> {
     if length > 255 {
         return Err(mini_abi::EINVAL);
     }
@@ -20,11 +22,7 @@ pub(crate) fn exec_prepare(
     exec_image(pid, &parsed.args()[..parsed.len()])
 }
 
-fn execv_prepare(
-    pid: usize,
-    pointer: usize,
-    count: usize,
-) -> Result<(UserMemory, TrapFrame), isize> {
+fn execv_prepare(pid: usize, pointer: usize, count: usize) -> Result<PreparedProgram, isize> {
     if count == 0 || count > 16 {
         return Err(mini_abi::EINVAL);
     }
@@ -66,7 +64,7 @@ fn execv_prepare(
     exec_image(pid, &args[..count])
 }
 
-fn exec_image(_pid: usize, args: &[&str]) -> Result<(UserMemory, TrapFrame), isize> {
+fn exec_image(_pid: usize, args: &[&str]) -> Result<PreparedProgram, isize> {
     if args.is_empty() || args[0].is_empty() {
         return Err(mini_abi::EINVAL);
     }
@@ -114,7 +112,11 @@ fn exec_image(_pid: usize, args: &[&str]) -> Result<(UserMemory, TrapFrame), isi
     next.regs.a0 = args.len();
     next.regs.a1 = sp;
     next.sstatus.set_spie(true);
-    Ok((space, next))
+    Ok(PreparedProgram {
+        space,
+        frame: next,
+        name: process::program_name(args[0]),
+    })
 }
 
 fn exec(pid: usize, frame: &mut TrapFrame, number: usize) -> Result<(), isize> {
@@ -122,12 +124,12 @@ fn exec(pid: usize, frame: &mut TrapFrame, number: usize) -> Result<(), isize> {
     if let Some(error) = audit_exec(pid, frame, number) {
         return Err(error);
     }
-    let (space, next) = if number == mini_abi::EXECV {
+    let prepared = if number == mini_abi::EXECV {
         execv_prepare(pid, frame.regs.a0, frame.regs.a1)?
     } else {
         exec_prepare(pid, frame.regs.a0, frame.regs.a1)?
     };
-    let (old_root, new_root) = process::commit_image(pid, space, next, frame);
+    let (old_root, new_root) = process::commit_image(pid, prepared, frame);
     println!(
         "MINIOS ARCEOS exec committed pid={pid} api={number} old_root={:#x} new_root={:#x} argc={} entry={:#x} sp={:#x}",
         old_root, new_root, frame.regs.a0, frame.sepc, frame.regs.sp

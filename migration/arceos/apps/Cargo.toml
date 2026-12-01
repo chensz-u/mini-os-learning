@@ -113,4 +113,43 @@ required-features = ["io-audit"]
 [[bin]]
 name = "fault"
 path = "../../../user/src/bin/fault.rs"
-required-features = ["io-audit"]
+
+[[bin]]
+name = "breakpoint"
+path = "../../../user/src/bin/breakpoint.rs"
+
+[[bin]]
+name = "fscheck"
+path = "../../../user/src/bin/fscheck.rs"
+
+[[bin]]
+name = "lifecycle"
+path = "../../../user/src/bin/lifecycle.rs"
+
+[[bin]]
+name = "exec_child"
+path = "../../../user/src/bin/exec_child.rs"
+
+[[bin]]
+name = "isolate_a"
+path = "../../../user/src/bin/isolate_a.rs"
+
+[[bin]]
+name = "isolate_b"
+path = "../../../user/src/bin/isolate_b.rs"
+
+[[bin]]
+name = "spin"
+path = "../../../user/src/bin/spin.rs"
+
+[[bin]]
+name = "peer"
+path = "../../../user/src/bin/peer.rs"
+
+[[bin]]
+name = "badsys"
+path = "../../../user/src/bin/badsys.rs"
+
+[[bin]]
+name = "capacity"
+path = "../../../user/src/bin/capacity.rs"

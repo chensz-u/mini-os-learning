@@ -28,6 +28,17 @@ pub(super) fn io(pid: usize, op: usize, fd: usize, address: usize, size: usize) 
     let handle = {
         let table = TABLE.lock();
         let p = table.iter().flatten().find(|p| p.pid == pid).unwrap();
+        // The original READ ABI validates the destination before the descriptor,
+        // including zero-length calls whose address lies outside user space.
+        if op == mini_abi::READ
+            && !p.space.can_access(
+                address,
+                size,
+                axhal::paging::MappingFlags::USER | axhal::paging::MappingFlags::WRITE,
+            )
+        {
+            return mini_abi::EFAULT;
+        }
         p.files.get(fd).cloned().flatten()
     };
     match (op, handle) {

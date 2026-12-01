@@ -13,6 +13,7 @@ on:
       - "tools/fs-pack/**"
       - "os/src/fs.rs"
       - "Cargo.lock"
+      - "scripts/build.py"
   push:
     branches: [main]
     paths:
@@ -27,6 +28,7 @@ on:
       - "tools/fs-pack/**"
       - "os/src/fs.rs"
       - "Cargo.lock"
+      - "scripts/build.py"
   workflow_dispatch:
 permissions:
   contents: read

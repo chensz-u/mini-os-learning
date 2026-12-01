@@ -19,7 +19,18 @@ pub const FORK_MODE: &str = if cfg!(feature = "eager-fork") {
 } else {
     "cow"
 };
+pub(crate) fn program_name(path: &str) -> [u8; 32] {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    // Executable components are at most 27 ASCII bytes in the MiniOS disk format.
+    let mut bytes = [0; 32];
+    for (dest, src) in bytes.iter_mut().zip(name.bytes()) {
+        *dest = src;
+    }
+    bytes
+}
+
 struct Process {
+    name: [u8; 32],
     pid: usize,
     parent: usize,
     state: usize,
@@ -72,21 +83,21 @@ pub(crate) fn read_user(pid: usize, address: usize, bytes: &mut [u8]) -> Result<
 /// Commit an already prepared image. No fallible operation remains here.
 pub(crate) fn commit_image(
     pid: usize,
-    space: UserMemory,
-    next: TrapFrame,
+    prepared: crate::exec::PreparedProgram,
     frame: &mut TrapFrame,
 ) -> (usize, usize) {
     let _guard = kernel_guard::NoPreemptIrqSave::new();
     let mut table = TABLE.lock();
     let process = table.iter_mut().flatten().find(|p| p.pid == pid).unwrap();
     let old_root = process.space.page_table_root();
-    let new_root = space.page_table_root();
-    let old = core::mem::replace(&mut process.space, space);
+    let new_root = prepared.space.page_table_root();
+    let old = core::mem::replace(&mut process.space, prepared.space);
+    process.name = prepared.name;
     unsafe {
         axtask::replace_current_page_table(new_root);
     }
     userspace::sync_user_instructions();
-    *frame = next;
+    *frame = prepared.frame;
     drop(table);
     drop(old);
     (old_root.as_usize(), new_root.as_usize())
@@ -182,6 +193,7 @@ fn fork(pid: usize, frame: &TrapFrame) -> isize {
         Err(_) => return mini_abi::ENOMEM,
     };
     let files = parent.files.clone();
+    let name = parent.name;
     #[cfg(feature = "disk-shell")]
     let cwd = parent.cwd.clone();
     drop(table);
@@ -205,6 +217,7 @@ fn fork(pid: usize, frame: &TrapFrame) -> isize {
     }
     space.committed_fork(cfg!(feature = "eager-fork"));
     table[slot] = Some(Process {
+        name,
         pid: child,
         parent: pid,
         state: mini_abi::TASK_RUNNING,
@@ -336,15 +349,18 @@ fn taskinfo(pid: usize, start: usize, buffer: usize, capacity: usize) -> isize {
     let mut bytes = [0u8; CAPACITY * 56];
     let mut count = 0;
     for p in table.iter_mut().skip(start).flatten().take(capacity) {
-        let state = if p.state == mini_abi::TASK_WAITING {
-            if p.task.upgrade().is_some_and(|task| task.is_blocked()) {
-                p.blocked_observed = true;
-                mini_abi::TASK_WAITING
-            } else {
-                mini_abi::TASK_RUNNING
-            }
+        let state = if p.state == mini_abi::TASK_ZOMBIE {
+            mini_abi::TASK_ZOMBIE
+        } else if p.state == mini_abi::TASK_WAITING
+            && p.task.upgrade().is_some_and(|task| task.is_blocked())
+        {
+            p.blocked_observed = true;
+            mini_abi::TASK_WAITING
+        } else if p.pid == pid {
+            mini_abi::TASK_RUNNING
         } else {
-            p.state
+            // This port has a single hart; only the syscall caller is running.
+            mini_abi::TASK_READY
         };
         // The scheduler distinguishes an orphan from init internally. The MiniOS
         // TASKINFO ABI reports parent PID zero for both.
@@ -353,7 +369,7 @@ fn taskinfo(pid: usize, start: usize, buffer: usize, capacity: usize) -> isize {
             bytes[count * 56 + index * 8..count * 56 + index * 8 + 8]
                 .copy_from_slice(&value.to_le_bytes());
         }
-        bytes[count * 56 + 24..count * 56 + 30].copy_from_slice(b"arceos");
+        bytes[count * 56 + 24..count * 56 + 56].copy_from_slice(&p.name);
         count += 1;
     }
     let parent = table.iter_mut().flatten().find(|p| p.pid == pid).unwrap();
@@ -499,6 +515,7 @@ pub(crate) fn supervise(case: &str, image: &[u8], argument: Option<usize>) -> (u
         let mut table = TABLE.lock();
         assert!(table.iter().all(Option::is_none));
         table[0] = Some(Process {
+            name: program_name(case),
             pid,
             parent: 0,
             state: mini_abi::TASK_RUNNING,
