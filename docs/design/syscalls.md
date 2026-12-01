@@ -163,3 +163,9 @@ start 是可见名称顺序的索引，排除内部 `..`，不返回 `.`；start
 旧 READDIR=1001 仍枚举根目录普通文件，与 cwd 无关，排除目录，使用 40 字节 FileInfo（name[32]、size:usize）。STATFS V1 仍为 112 字节：visible_files 仅根普通文件，logical_bytes 计全树普通文件和删除但仍打开对象，每个身份一次；目录数据/索引仅进入物理空间统计。全树命名条目上限 64（含普通文件、目录，不含根及内部父记录），单文件 1 MiB，总逻辑 24 MiB。
 
 EXEC/EXECV 对含 `/` 的名字只按路径查找；裸名先 cwd，仅返回 ENOENT 时查根。目录、非法 ELF 或加载失败不回退；没有 PATH 环境变量搜索。Shell 和直接调用遵循同一规则。
+
+## ArceOS 用户 Shell 的串口等待
+
+`READ_WAIT=1016` 使用与 `READ=63` 相同的 `(fd, buf, len)`、长度限制和错误码。ArceOS Shell 内核在串口无输入时挂起调用任务，UART 收到数据后唤醒它。合法的零长度请求立即返回 0。普通文件和管道沿用各自的读取、EOF 和偏移语义。`dup2` 得到的输入描述符也可等待。
+
+旧内核遇到该调用返回 `ENOSYS`。新 Shell 在该次响应后切换到原有 `READ` 与 `YIELD`，直到 Shell 进程退出。旧程序调用 `READ` 时，串口暂时无输入仍返回 0。

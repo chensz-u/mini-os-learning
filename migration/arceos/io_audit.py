@@ -1,4 +1,4 @@
-"""Boot the original MiniOS descriptor and pipe lifecycle programs as PID 1 equivalents."""
+"""Verify file descriptions, pipe lifetimes and interrupt-driven serial input on a dedicated disk."""
 import argparse
 import datetime
 import json
@@ -8,9 +8,12 @@ import tempfile
 
 from disk_shell import ROOT, build, digest, disk_directory, fresh_image, qemu
 from io_acceptance import verify
+from shell_session import exchange
+from tty_acceptance import BURST, verify_tty
 
 CASES = {'fd': ('fd_lifecycle', ('fd_exec_check',)),
-         'pipe': ('pipe_lifecycle', ('pipe_exec_check', 'fault'))}
+         'pipe': ('pipe_lifecycle', ('pipe_exec_check', 'fault')),
+         'tty': ('console_wait', ())}
 
 
 def main(cases):
@@ -32,13 +35,18 @@ def main(cases):
             command = qemu(binary, image)
             record.update(command=command, before_sha256=digest(image))
             with serial.open('wb') as log:
-                status = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT,
-                                        stdin=subprocess.DEVNULL, timeout=900).returncode
+                if name == 'tty':
+                    exchange(command, log, [(b' send=A', b'A'), (b' send=B', b'B'),
+                                            (b' send=pair', b'Z!'), (b' send=burst', BURST)], timeout=60)
+                    status = 0
+                else:
+                    status = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT,
+                                            stdin=subprocess.DEVNULL, timeout=900).returncode
             record['qemu_exit'] = status
             text = serial.read_text(errors='replace')
             if status:
                 raise AssertionError(f'{name}: QEMU exited {status}; see {serial}')
-            record['verified'] = verify(name, text)
+            record['verified'] = verify_tty(text) if name == 'tty' else verify(name, text)
             record['fs_check'] = subprocess.check_output([packer, image, '--check'], text=True).strip()
             record['after_sha256'] = digest(image)
             image.unlink()

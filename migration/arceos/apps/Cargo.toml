@@ -153,3 +153,8 @@ path = "../../../user/src/bin/badsys.rs"
 [[bin]]
 name = "capacity"
 path = "../../../user/src/bin/capacity.rs"
+
+[[bin]]
+name = "console_wait"
+path = "src/bin/console_wait.rs"
+required-features = ["io-audit"]

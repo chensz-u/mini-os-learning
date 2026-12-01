@@ -25,6 +25,13 @@ pub(super) fn io(pid: usize, op: usize, fd: usize, address: usize, size: usize) 
     if size > console::MAX_IO {
         return mini_abi::EINVAL;
     }
+    #[cfg(feature = "user-shell")]
+    let blocking = op == mini_abi::READ_WAIT;
+    let op = if op == mini_abi::READ_WAIT {
+        mini_abi::READ
+    } else {
+        op
+    };
     let handle = {
         let table = TABLE.lock();
         let p = table.iter().flatten().find(|p| p.pid == pid).unwrap();
@@ -42,6 +49,8 @@ pub(super) fn io(pid: usize, op: usize, fd: usize, address: usize, size: usize) 
         p.files.get(fd).cloned().flatten()
     };
     match (op, handle) {
+        #[cfg(feature = "user-shell")]
+        (mini_abi::READ, Some(Entry::Input)) if blocking => console::read_wait(pid, address, size),
         (mini_abi::READ, Some(Entry::Input)) => console::read(pid, address, size),
         (mini_abi::WRITE, Some(Entry::Output)) => console::write(pid, address, size),
         (mini_abi::READ, Some(Entry::Pipe(end))) => end.read(pid, address, size),

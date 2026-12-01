@@ -1,4 +1,4 @@
-//! TODO: PLIC
+//! CPU interrupts and the QEMU virt PLIC. External device IRQs are routed to hart 0.
 
 use axplat::irq::{HandlerTable, IrqHandler, IrqIf};
 use core::sync::atomic::{AtomicPtr, Ordering};
@@ -23,6 +23,55 @@ static TIMER_HANDLER: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
 pub const MAX_IRQ_COUNT: usize = 1024;
 
 static IRQ_HANDLER_TABLE: HandlerTable<MAX_IRQ_COUNT> = HandlerTable::new();
+
+// QEMU virt enumerates M then S contexts for each hart. MiniOS uses hart 0.
+const PLIC_BASE: usize = 0x0c00_0000;
+const S_CONTEXT: usize = 1;
+const ENABLE: usize = 0x2000 + S_CONTEXT * 0x80;
+const THRESHOLD: usize = 0x20_0000 + S_CONTEXT * 0x1000;
+const CLAIM_COMPLETE: usize = THRESHOLD + 4;
+
+fn register_at(offset: usize) -> *mut u32 {
+    axplat::mem::phys_to_virt((PLIC_BASE + offset).into())
+        .as_mut_ptr()
+        .cast()
+}
+
+fn enable_source(irq: usize, enabled: bool) {
+    if irq == 0 || irq >= MAX_IRQ_COUNT {
+        return;
+    }
+    let register = register_at(ENABLE + 4 * (irq / 32));
+    let bit = 1u32 << (irq % 32);
+    // The fixed single-hart port serializes device registration with IRQs disabled.
+    unsafe {
+        let current = register.read_volatile();
+        if enabled {
+            register_at(irq * 4).write_volatile(1);
+            register_at(THRESHOLD).write_volatile(0);
+            register.write_volatile(current | bit);
+        } else {
+            register.write_volatile(current & !bit);
+        }
+    }
+}
+
+fn external() {
+    let claim = register_at(CLAIM_COMPLETE);
+    let source = unsafe { claim.read_volatile() } as usize;
+    if source == 0 {
+        return;
+    }
+    if source >= MAX_IRQ_COUNT || !IRQ_HANDLER_TABLE.handle(source) {
+        enable_source(source, false);
+        warn!("Unhandled IRQ {}", source);
+    }
+    // Complete only after the device handler has acknowledged or masked its source.
+    unsafe {
+        core::arch::asm!("fence iorw, iorw", options(nostack));
+        claim.write_volatile(source as u32);
+    }
+}
 
 macro_rules! with_cause {
     ($cause: expr, @S_TIMER => $timer_op: expr, @S_EXT => $ext_op: expr, @EX_IRQ => $plic_op: expr $(,)?) => {
@@ -56,9 +105,8 @@ struct IrqIfImpl;
 #[impl_plat_interface]
 impl IrqIf for IrqIfImpl {
     /// Enables or disables the given IRQ.
-    fn set_enable(irq: usize, _enabled: bool) {
-        // TODO: set enable in PLIC
-        warn!("set_enable is not implemented for IRQ {}", irq);
+    fn set_enable(irq: usize, enabled: bool) {
+        enable_source(irq, enabled);
     }
 
     /// Registers an IRQ handler for the given IRQ.
@@ -113,7 +161,10 @@ impl IrqIf for IrqIfImpl {
                 warn!("External IRQ should be got from PLIC, not scause");
                 None
             },
-            @EX_IRQ => IRQ_HANDLER_TABLE.unregister_handler(irq)
+            @EX_IRQ => {
+                Self::set_enable(irq, false);
+                IRQ_HANDLER_TABLE.unregister_handler(irq)
+            }
         )
     }
 
@@ -133,12 +184,7 @@ impl IrqIf for IrqIfImpl {
                     unsafe { core::mem::transmute::<*mut (), IrqHandler>(handler)() };
                 }
             },
-            @S_EXT => {
-                // TODO: get IRQ number from PLIC
-                if !IRQ_HANDLER_TABLE.handle(0) {
-                    warn!("Unhandled IRQ {}", 0);
-                }
-            },
+            @S_EXT => external(),
             @EX_IRQ => {
                 unreachable!("Device-side IRQs should be handled by triggering the External Interrupt.");
             }

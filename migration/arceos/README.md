@@ -67,3 +67,5 @@ ArceOS 的 `axstd::process::exit` 关闭整机，不可用作用户进程 exit�
 文件描述符与阻塞管道的目标系统验收使用 `python3 migration/arceos/io_audit.py`。可用 `--case fd` 或 `--case pipe` 选择其一。[生命周期记录](../../docs/iterations/2026-12-01-arceos-io-lifecycle.md)
 
 详细步骤见 [迁移计划](../../docs/plans/2026-11-09-arceos-migration.md)。
+
+普通 Shell 在输入为空时通过 `READ_WAIT` 睡眠。`python3 migration/arceos/io_audit.py --case tty` 在真实 QEMU 中用两个读者和分段串口输入验证唤醒、数据归属与传输顺序。[接收中断记录](../../docs/iterations/2026-12-01-arceos-console-irq.md)

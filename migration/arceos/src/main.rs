@@ -28,6 +28,7 @@ use std::{println, thread, vec::Vec};
 #[cfg(feature = "user-shell")]
 #[unsafe(no_mangle)]
 fn main() {
+    console::init();
     let initial = if cfg!(feature = "disk-io-audit") {
         "io-init"
     } else {
@@ -60,6 +61,8 @@ fn main() {
     let (_, status, _) = process::supervise(initial, image.as_slice(), Some(0));
     #[cfg(feature = "disk-shell")]
     disk::sync().expect("flush MiniOS disk");
+    #[cfg(feature = "disk-io-audit")]
+    println!("MINIOS ARCEOS console rx_irqs={}", console::irq_count());
     println!("MINIOS ARCEOS {initial} stopped status={status}");
 }
 

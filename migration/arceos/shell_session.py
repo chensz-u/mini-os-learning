@@ -8,8 +8,12 @@ import time
 
 def session(command, log, commands, timeout=60):
     """Send each command after its own prompt, preserve all raw serial output."""
+    return exchange(command, log, [(b'mini-os> ', cmd.encode() + b'\n') for cmd in commands], timeout)
+
+
+def exchange(command, log, steps, timeout):
+    """Send each byte payload once its preceding guest marker arrives."""
     result = bytearray()
-    prompt = b'mini-os> '
     offset = 0
     sent = 0
     deadline = time.monotonic() + timeout
@@ -21,27 +25,28 @@ def session(command, log, commands, timeout=60):
                 while True:
                     remaining = deadline - time.monotonic()
                     if remaining <= 0 or not selector.select(remaining):
-                        raise TimeoutError(f'Shell timed out after {sent}/{len(commands)} commands')
+                        raise TimeoutError(f'serial exchange timed out after {sent}/{len(steps)} inputs')
                     chunk = os.read(child.stdout.fileno(), 65536)
                     if not chunk:
                         break
                     log.write(chunk)
                     log.flush()
                     result.extend(chunk)
-                    while sent < len(commands):
-                        at = result.find(prompt, offset)
+                    while sent < len(steps):
+                        marker, payload = steps[sent]
+                        at = result.find(marker, offset)
                         if at < 0:
                             break
-                        offset = at + len(prompt)
-                        child.stdin.write(commands[sent].encode() + b'\n')
+                        offset = at + len(marker)
+                        child.stdin.write(payload)
                         sent += 1
             status = child.wait(timeout=max(0.1, deadline - time.monotonic()))
         finally:
             if child.poll() is None:
                 child.kill()
                 child.wait()
-    if sent != len(commands) or status != 0:
-        raise AssertionError(f'Shell received {sent}/{len(commands)} commands, QEMU exit {status}')
+    if sent != len(steps) or status != 0:
+        raise AssertionError(f'serial exchange sent {sent}/{len(steps)} inputs, QEMU exit {status}')
     return bytes(result).decode('utf-8', errors='replace').replace('\r', '')
 
 

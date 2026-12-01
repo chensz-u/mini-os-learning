@@ -412,6 +412,8 @@ pub fn cow_fault(
 
 pub fn syscall(pid: usize, frame: &TrapFrame, number: usize) -> isize {
     match number {
+        #[cfg(feature = "user-shell")]
+        mini_abi::READ_WAIT => fd::io(pid, number, frame.regs.a0, frame.regs.a1, frame.regs.a2),
         mini_abi::WRITE | mini_abi::READ => {
             fd::io(pid, number, frame.regs.a0, frame.regs.a1, frame.regs.a2)
         }
