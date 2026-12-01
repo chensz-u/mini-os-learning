@@ -1,5 +1,13 @@
 # mini-os-learning
 
+本分支正在直接迁移至 ArceOS，独立入口见 [迁移说明](migration/arceos/README.md)。下文及原 make 入口仍描述现有 MiniOS；新底座的能力以迁移记录中的实际验证为准。
+
+2026-11-10 的 [ArceOS 用户态记录](docs/iterations/2026-11-10-arceos-userspace.md)覆盖真实 Rust/汇编用户 ELF、GETPID/EXIT、页权限异常隔离、抢占与资源回收；完整进程和文件系统迁移尚未完成。
+
+同日后续的[异常、分配失败与进程记录](docs/iterations/2026-11-10-arceos-failure-process.md)接入用户同步异常隔离、失败回滚、eager fork、有限进程表和阻塞 wait，具体结果不与下文旧 MiniOS 的验收统计混用。
+
+此后继续接入 [exec/execv 事务替换](migration/arceos/EXEC.md)，并将 [COW fork](migration/arceos/COW.md) 设为迁移入口默认模式：父子共享数据页，写入时复制；内核写回与分配失败也经过同一事务路径。真实 Rust 用户程序连续执行 64 轮 fork/写入/阻塞回收。[按需堆](migration/arceos/HEAP.md)已接入 BRK、首次访问缺页及跨页写回。迁移入口从内置 ELF 目录装载，文件系统及原 Shell 仍待接入。
+
 使用 Rust 在 QEMU RISC-V64 `virt` 中逐步制作的小型教学操作系统。面向学过一点 C 和计算机组成、正在学习 Rust 的学生，提供 22 章中文教程、19 项实验、可运行历史快照和真实 QEMU 检查。
 
 当前开发版本包含兼容旧 ABI 的[阻塞 waitpid](docs/design/wait-blocking.md)、T14 千轮生命周期、T15 固定种子文件模型、T16 分配失败注入及 T17 等待/唤醒/idle 验证。[L18](labs/L18/README.md)提供独立状态机实现实验；[历史记录](docs/iterations/2026-10-03-blocking-wait.md)区分当轮实际结果和限制。最新带版本标签的发布仍为 v0.4.1；开发分支改进没有另发 Release。串口输入仍轮询，设备错误仍可能 panic。
