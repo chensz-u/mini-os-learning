@@ -25,6 +25,12 @@ bash "$here/env.sh" env RUSTFLAGS="-C link-arg=-T$here/rust-user/linker.ld -C li
 export MINIOS_RUST_USER_ELF="$user_target/riscv64gc-unknown-none-elf/release/minios-user-probe"
 export MINIOS_RUST_COW_ELF="$user_target/riscv64gc-unknown-none-elf/release/cow_process"
 export MINIOS_RUST_HEAP_ELF="$user_target/riscv64gc-unknown-none-elf/release/heap_model"
+if [[ ",${MINIOS_ARCEOS_FEATURES:-}," == *,user-shell,* ]]; then
+    bash "$here/env.sh" env RUSTFLAGS="-C link-arg=-T$here/rust-user/linker.ld -C link-arg=--no-relax" \
+        cargo build --locked --manifest-path "$here/apps/Cargo.toml" \
+        --target riscv64gc-unknown-none-elf --target-dir "$target/apps" --release
+    export MINIOS_SHELL_APP_DIR="$target/apps/riscv64gc-unknown-none-elf/release"
+fi
 platform=$(bash "$here/env.sh" cargo axplat info --manifest-path "$here/Cargo.toml" -c axplat-riscv64-qemu-virt)
 cd "$root/third_party/arceos"
 exec bash "$here/env.sh" make -j1 ARCH=riscv64 SMP=1 BUS=mmio LOG=warn \

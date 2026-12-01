@@ -1,0 +1,52 @@
+[package]
+name = "minios-arceos-apps"
+version = "0.1.0"
+edition = "2021"
+publish = false
+autobins = false
+
+[workspace]
+
+[dependencies]
+mini-user = { path = "../../../user" }
+learning-core = { path = "../../../learning-core" }
+
+[profile.release]
+panic = "abort"
+lto = true
+
+[[bin]]
+name = "shell"
+path = "../../../user/src/bin/shell.rs"
+
+[[bin]]
+name = "hello"
+path = "../../../user/src/bin/hello.rs"
+
+[[bin]]
+name = "sum"
+path = "../../../user/src/bin/sum.rs"
+
+[[bin]]
+name = "upper"
+path = "../../../user/src/bin/upper.rs"
+
+[[bin]]
+name = "wc"
+path = "../../../user/src/bin/wc.rs"
+
+[[bin]]
+name = "cat"
+path = "../../../user/src/bin/cat.rs"
+
+[[bin]]
+name = "cowdemo"
+path = "../../../user/src/bin/cowdemo.rs"
+
+[[bin]]
+name = "heapdemo"
+path = "../../../user/src/bin/heapdemo.rs"
+
+[[bin]]
+name = "vmstat"
+path = "../../../user/src/bin/vmstat.rs"

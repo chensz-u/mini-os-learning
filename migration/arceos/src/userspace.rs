@@ -127,8 +127,11 @@ fn syscall(frame: &TrapFrame, number: usize) -> isize {
     );
     let current = axtask::current();
     let user = current.task_ext();
-    if number == mini_abi::EXIT {
-        let status = frame.arg0() as i32;
+    let shutdown = cfg!(feature = "user-shell")
+        && number == mini_abi::SHUTDOWN
+        && crate::process::is_root(user.pid);
+    if number == mini_abi::EXIT || shutdown {
+        let status = if shutdown { 0 } else { frame.arg0() as i32 };
         if !crate::process::contains(user.pid) {
             println!("MINIOS ARCEOS user exit pid={} status={status}", user.pid);
         }

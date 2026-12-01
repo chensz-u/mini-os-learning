@@ -57,6 +57,15 @@ jobs:
           run_case cow
           run_case cow-audit --allocation-audit
           run_case eager-audit --allocation-audit --eager-fork
+      - name: Drive the original user Shell over QEMU serial
+        run: |
+          status=0
+          python3 migration/arceos/shell.py --check || status=$?
+          mkdir -p build/arceos-ci/shell
+          for path in build/arceos/shell-*.log build/arceos/shell-result.json; do
+            if test -f "$path"; then mv "$path" build/arceos-ci/shell/; fi
+          done
+          exit "$status"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

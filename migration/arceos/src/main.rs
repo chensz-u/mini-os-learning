@@ -3,12 +3,16 @@
 #![feature(allocator_api)]
 
 extern crate axstd as std;
+#[cfg(feature = "user-shell")]
+mod catalog;
+mod console;
 mod cow;
 mod cow_bench;
 mod exec;
 #[cfg(feature = "allocation-audit")]
 mod heap_audit;
 mod memory;
+mod pipe;
 mod process;
 mod userspace;
 
@@ -16,6 +20,18 @@ use core::time::Duration;
 use learning_core::command::Command;
 use std::{println, thread, vec::Vec};
 
+#[cfg(feature = "user-shell")]
+#[unsafe(no_mangle)]
+fn main() {
+    let (_, status, _) = process::supervise(
+        "shell",
+        include_bytes!(concat!(env!("MINIOS_SHELL_APP_DIR"), "/shell")),
+        Some(0),
+    );
+    println!("MINIOS ARCEOS shell stopped status={status}");
+}
+
+#[cfg(not(feature = "user-shell"))]
 #[unsafe(no_mangle)]
 fn main() {
     println!("MINIOS ARCEOS migration-v1 begin");

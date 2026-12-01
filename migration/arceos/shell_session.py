@@ -1,0 +1,115 @@
+"""Drive the real MiniOS user Shell over the QEMU serial port."""
+import os
+import re
+import selectors
+import subprocess
+import time
+
+
+def session(command, log, commands, timeout=60):
+    """Send each command after its own prompt, preserve all raw serial output."""
+    result = bytearray()
+    prompt = b'mini-os> '
+    offset = 0
+    sent = 0
+    deadline = time.monotonic() + timeout
+    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT, bufsize=0) as child:
+        try:
+            with selectors.DefaultSelector() as selector:
+                selector.register(child.stdout, selectors.EVENT_READ)
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0 or not selector.select(remaining):
+                        raise TimeoutError(f'Shell timed out after {sent}/{len(commands)} commands')
+                    chunk = os.read(child.stdout.fileno(), 65536)
+                    if not chunk:
+                        break
+                    log.write(chunk)
+                    log.flush()
+                    result.extend(chunk)
+                    while sent < len(commands):
+                        at = result.find(prompt, offset)
+                        if at < 0:
+                            break
+                        offset = at + len(prompt)
+                        child.stdin.write(commands[sent].encode() + b'\n')
+                        sent += 1
+            status = child.wait(timeout=max(0.1, deadline - time.monotonic()))
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait()
+    if sent != len(commands) or status != 0:
+        raise AssertionError(f'Shell received {sent}/{len(commands)} commands, QEMU exit {status}')
+    return bytes(result).decode('utf-8', errors='replace').replace('\r', '')
+
+
+PROGRAMS = {
+    'sum 19 23': ('sum=42', [0]),
+    'sum -5 8 | upper': ('SUM=3', [0, 0]),
+    'sum 19 23 | upper | wc': ('bytes=7 lines=1', [0, 0, 0]),
+    'hello': ('USER hello sum=30', [7]),
+    'cowdemo': ('USER cowdemo isolation=both-directions exit=31 released=3', [0]),
+    'heapdemo': ('USER heapdemo lazy=4 zero=4 isolated=1 shrink=4 regrow-zero=4 bounds=4', [0]),
+    'vmstat': (None, [0]),
+    'missing-program': ('[shell] exec failed=-2 (ENOENT)', [127]),
+}
+
+
+def verify(text, commands):
+    if any(word in text for word in ('USER PANIC', 'panicked at', 'Unhandled trap')):
+        raise AssertionError('unexpected panic or kernel trap')
+    sections = text.split('mini-os> ')
+    if len(sections) != len(commands) + 1 or '[shell] user mode ready' not in sections[0]:
+        raise AssertionError('missing Shell startup or unexpected prompt count')
+    roots = re.findall(r'^MINIOS ARCEOS process launch case=shell pid=([1-9]\d*)$', sections[0], re.M)
+    if len(roots) != 1:
+        raise AssertionError('missing initial Shell process')
+    root = roots[0]
+    seen = {root}
+    for cmd, section in zip(commands, sections[1:]):
+        first, _, tail = section.partition('\n')
+        if first != cmd:
+            raise AssertionError(f'{cmd}: command echo {first!r}')
+        if cmd == 'help' and 'help history shutdown;' not in tail:
+            raise AssertionError('help output missing')
+        if cmd in PROGRAMS:
+            expected, statuses = PROGRAMS[cmd]
+            if expected and tail.splitlines().count(expected) != 1:
+                raise AssertionError(f'{cmd}: incorrect program output')
+            stages = re.findall(r'^\[shell\] stage=(\d+) child=(\d+) exit=(-?\d+)$', tail, re.M)
+            if [(int(i), int(s)) for i, _, s in stages] != list(enumerate(statuses)):
+                raise AssertionError(f'{cmd}: stage outcomes {stages}')
+            for stage, pid, status in stages:
+                if pid in seen or int(pid) <= 0:
+                    raise AssertionError(f'{cmd}: child identity {pid} reused')
+                seen.add(pid)
+                fork = f'MINIOS ARCEOS process fork parent={root} child={pid} mode=cow'
+                finished = f'MINIOS ARCEOS process exit pid={pid} status={status}'
+                waited = f'MINIOS ARCEOS process waited parent={root} child={pid} status={status}'
+                if cmd == 'missing-program':
+                    exec_record = f'MINIOS ARCEOS exec rejected pid={pid} error=-2'
+                else:
+                    executed = re.findall(rf'^MINIOS ARCEOS exec committed pid={pid} api=1008 old_root=0x[0-9a-f]+ new_root=0x[0-9a-f]+ argc=[1-9]\d* entry=0x[0-9a-f]+ sp=0x[0-9a-f]+$', tail, re.M)
+                    if len(executed) != 1:
+                        raise AssertionError(f'{cmd}: missing exec for child {pid}')
+                    exec_record = executed[0]
+                events = [fork, exec_record, finished, waited, f'[shell] stage={stage} child={pid} exit={status}']
+                lines = tail.splitlines()
+                if any(lines.count(event) != 1 for event in events):
+                    raise AssertionError(f'{cmd}: incomplete lifecycle for {pid}')
+                order = [lines.index(event) for event in events]
+                if order != sorted(order):
+                    raise AssertionError(f'{cmd}: out-of-order lifecycle for {pid}')
+            if cmd == 'vmstat':
+                pages = re.findall(r'^vmstat v1: physical=(\d+) data=(\d+) tables=(\d+) peak=(\d+)$', tail, re.M)
+                if len(pages) != 1:
+                    raise AssertionError('vmstat: missing physical frame report')
+                total, data, tables, peak = map(int, pages[0])
+                if not (total == data + tables and data and tables and peak >= total):
+                    raise AssertionError('vmstat: inconsistent counters')
+                if not re.search(r'^events: global_copies=\d+ unique_reuses=\d+ lazy=\d+ process_copies=\d+ process_lazy=\d+ mode=0$', tail, re.M):
+                    raise AssertionError('vmstat: missing default COW mode')
+        if cmd == 'shutdown' and not re.search(r'^MINIOS ARCEOS shell stopped status=0$', tail, re.M):
+            raise AssertionError('Shell did not shut down cleanly')

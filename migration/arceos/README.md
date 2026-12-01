@@ -4,6 +4,10 @@
 
 单核 RV64 `virt` 的 128 MiB RAM 从 `0x80000000` 到 `0x88000000`。OpenSBI 使用低端 2 MiB，平台向 ArceOS 报告其余 126 MiB，内核映像和其他占用再从中扣除。本地平台依赖及改动见[来源记录](vendor/axplat-riscv64-qemu-virt/UPSTREAM.md)。
 
+## 进入用户 Shell
+
+在仓库根目录运行 `python3 migration/arceos/shell.py`。可输入 `sum 19 23 | upper | wc`、`cowdemo`、`heapdemo`、`vmstat`，最后输入 `shutdown`。自动串口验收使用 `python3 migration/arceos/shell.py --check`。[机制与验证记录](../../docs/iterations/2026-12-01-arceos-user-shell.md)
+
 ## 构建与验收
 
 在已有 Linux/WSL 环境中执行，要求已有 rustup、make、Python3、QEMU RISC-V 和 `riscv64-linux-gnu-objcopy`：
@@ -50,7 +54,7 @@ setup 将 nightly-2025-05-20、构建工具及缓存安装到 `$HOME/.cache/mini
 
 exec/execv 已接入独立新空间准备与一次提交，保留 PID、父子关系及等待对象；参数复制、失败回滚与后续调度见 [EXEC.md](EXEC.md)。目前从内置测试 ELF 目录装载，不支持磁盘程序，也不等价于 Linux execve。
 
-按需堆已接入 BRK、按页物化和缩堆回收，另有固定种子的父子进程堆负载及分配失败审计，见 [HEAP.md](HEAP.md)。easy-fs、文件描述符、管道、目录及原用户 Shell 仍待迁移。COW 已覆盖用户写缺页、内核跨页写回与失败后重试，不意味着原普通应用已整体兼容。调度/等待队列及其他模块仍有不可恢复分配路径，不宣称全局 OOM 已解决。
+按需堆已接入 BRK、按页物化和缩堆回收，另有固定种子的父子进程堆负载及分配失败审计，见 [HEAP.md](HEAP.md)。原用户 Shell 已可通过标准描述符、匿名管道和 execv 从内置目录运行命令。磁盘文件及目录的迁移进度单独记录。COW 已覆盖用户写缺页、内核跨页写回与失败后重试，不意味着原普通应用已整体兼容。调度/等待队列及其他模块仍有不可恢复分配路径，不宣称全局 OOM 已解决。
 
 ArceOS 的 `axstd::process::exit` 关闭整机，不可用作用户进程 exit。本入口使用 `axtask::exit` 结束非初始用户任务，使用任务持有的 UspaceContext 进入用户态；不在内核栈 trap 保存区放置该初始现场，不启用第二套页分配器或调度器。
 

@@ -7,6 +7,7 @@ publish = false
 [workspace]
 
 [features]
+user-shell = []
 kernel-trap-audit = []
 allocation-audit = ["axalloc/minios-fault-injection"]
 eager-fork = []

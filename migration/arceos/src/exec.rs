@@ -70,6 +70,9 @@ fn exec_image(args: &[&str]) -> Result<(UserMemory, TrapFrame), isize> {
     if args.is_empty() || args[0].is_empty() {
         return Err(mini_abi::EINVAL);
     }
+    #[cfg(feature = "user-shell")]
+    let image = crate::catalog::lookup(args[0]).ok_or(mini_abi::ENOENT)?;
+    #[cfg(not(feature = "user-shell"))]
     let image: &[u8] = match args[0] {
         "exec-target" => include_bytes!(concat!(env!("OUT_DIR"), "/exec-target.elf")),
         "exec-chain" => include_bytes!(concat!(env!("OUT_DIR"), "/exec-chain.elf")),

@@ -1,0 +1,84 @@
+use super::TABLE;
+use crate::{console, pipe};
+use std::sync::Arc;
+
+#[derive(Clone)]
+pub(super) enum Entry {
+    Input,
+    Output,
+    Pipe(Arc<pipe::Endpoint>),
+}
+
+pub(super) type Table = [Option<Entry>; 16];
+
+pub(super) fn standard() -> Table {
+    let mut files = Table::default();
+    files[0] = Some(Entry::Input);
+    files[1] = Some(Entry::Output);
+    files[2] = Some(Entry::Output);
+    files
+}
+
+pub(super) fn io(pid: usize, op: usize, fd: usize, address: usize, size: usize) -> isize {
+    if size > console::MAX_IO {
+        return mini_abi::EINVAL;
+    }
+    let handle = {
+        let table = TABLE.lock();
+        let p = table.iter().flatten().find(|p| p.pid == pid).unwrap();
+        p.files.get(fd).cloned().flatten()
+    };
+    match (op, handle) {
+        (mini_abi::READ, Some(Entry::Input)) => console::read(pid, address, size),
+        (mini_abi::WRITE, Some(Entry::Output)) => console::write(pid, address, size),
+        (mini_abi::READ, Some(Entry::Pipe(end))) => end.read(pid, address, size),
+        (mini_abi::WRITE, Some(Entry::Pipe(end))) => end.write(pid, address, size),
+        _ => mini_abi::EBADF,
+    }
+}
+
+pub(super) fn pipe(pid: usize, address: usize) -> isize {
+    let mut table = TABLE.lock();
+    let p = table.iter_mut().flatten().find(|p| p.pid == pid).unwrap();
+    let mut free = (3..p.files.len()).filter(|&i| p.files[i].is_none());
+    let (Some(a), Some(b)) = (free.next(), free.next()) else {
+        return mini_abi::EMFILE;
+    };
+    let (read, write) = match pipe::pair() {
+        Ok(ends) => ends,
+        Err(errno) => return errno,
+    };
+    let mut bytes = [0; 16];
+    bytes[..8].copy_from_slice(&a.to_le_bytes());
+    bytes[8..].copy_from_slice(&b.to_le_bytes());
+    if let Err(error) = p.space.write_user(address.into(), &bytes) {
+        return super::memory_error(error);
+    }
+    p.files[a] = Some(Entry::Pipe(read));
+    p.files[b] = Some(Entry::Pipe(write));
+    0
+}
+
+pub(super) fn close(pid: usize, fd: usize) -> isize {
+    let old = {
+        let mut table = TABLE.lock();
+        let p = table.iter_mut().flatten().find(|p| p.pid == pid).unwrap();
+        p.files.get_mut(fd).and_then(Option::take)
+    };
+    if old.is_some() { 0 } else { mini_abi::EBADF }
+}
+
+pub(super) fn dup2(pid: usize, source: usize, target: usize) -> isize {
+    let mut table = TABLE.lock();
+    let p = table.iter_mut().flatten().find(|p| p.pid == pid).unwrap();
+    let Some(handle) = p.files.get(source).cloned().flatten() else {
+        return mini_abi::EBADF;
+    };
+    let Some(slot) = p.files.get_mut(target) else {
+        return mini_abi::EBADF;
+    };
+    let old = slot.replace(handle);
+    drop(table);
+    drop(old);
+    target as isize
+}

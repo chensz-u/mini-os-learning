@@ -8,6 +8,7 @@ use core::sync::atomic::Ordering;
 use kspin::SpinNoIrq;
 use std::{println, sync::Arc};
 
+mod fd;
 const CAPACITY: usize = 8;
 pub const FORK_MODE: &str = if cfg!(feature = "eager-fork") {
     "eager"
@@ -22,10 +23,24 @@ struct Process {
     task: axtask::AxTaskWeak,
     blocked_observed: bool,
     space: UserMemory,
+    files: fd::Table,
     completion: Arc<Completion>,
 }
 static TABLE: SpinNoIrq<[Option<Process>; CAPACITY]> = SpinNoIrq::new([const { None }; CAPACITY]);
 static EVENTS: axtask::WaitQueue = axtask::WaitQueue::new();
+
+pub(crate) fn with_memory<T>(
+    pid: usize,
+    action: impl FnOnce(&mut UserMemory) -> Result<T, isize>,
+) -> Result<T, isize> {
+    let mut table = TABLE.lock();
+    let process = table
+        .iter_mut()
+        .flatten()
+        .find(|p| p.pid == pid)
+        .ok_or(mini_abi::ENOSYS)?;
+    action(&mut process.space)
+}
 
 /// Copy input without exposing the process table or permitting supervisor pages.
 pub(crate) fn read_user(pid: usize, address: usize, bytes: &mut [u8]) -> Result<(), isize> {
@@ -84,13 +99,23 @@ pub(crate) fn memory_state(pid: usize) -> (memory_addr::PhysAddr, usize) {
     (root, table.iter().flatten().count())
 }
 
+pub fn is_root(pid: usize) -> bool {
+    TABLE
+        .lock()
+        .iter()
+        .flatten()
+        .any(|p| p.pid == pid && p.parent == 0)
+}
+
 pub fn contains(pid: usize) -> bool {
     TABLE.lock().iter().flatten().any(|p| p.pid == pid)
 }
 
 pub fn exited(pid: usize, status: i32) {
+    let mut released = None;
     let mut table = TABLE.lock();
     if let Some(p) = table.iter_mut().flatten().find(|p| p.pid == pid) {
+        released = Some(core::mem::take(&mut p.files));
         p.state = mini_abi::TASK_ZOMBIE;
         p.status = status;
         println!("MINIOS ARCEOS process exit pid={pid} status={status}");
@@ -99,6 +124,7 @@ pub fn exited(pid: usize, status: i32) {
         }
     }
     drop(table);
+    drop(released);
     collect_orphans();
     EVENTS.notify_all(false);
 }
@@ -149,6 +175,7 @@ fn fork(pid: usize, frame: &TrapFrame) -> isize {
         Ok(s) => s,
         Err(_) => return mini_abi::ENOMEM,
     };
+    let files = parent.files.clone();
     drop(table);
     let mut child_frame = *frame;
     child_frame.sepc += 4;
@@ -177,12 +204,28 @@ fn fork(pid: usize, frame: &TrapFrame) -> isize {
         task: Arc::downgrade(&task),
         blocked_observed: false,
         space,
+        files,
         completion,
     });
     drop(table);
     println!("MINIOS ARCEOS process fork parent={pid} child={child} mode={FORK_MODE}");
     axtask::spawn_prepared(task);
     child as isize
+}
+
+pub(crate) fn wait_io(pid: usize, queue: &axtask::WaitQueue, ready: impl Fn() -> bool) {
+    let set_state = |state| {
+        TABLE
+            .lock()
+            .iter_mut()
+            .flatten()
+            .find(|p| p.pid == pid)
+            .unwrap()
+            .state = state;
+    };
+    set_state(mini_abi::TASK_WAITING);
+    queue.wait_until(ready);
+    set_state(mini_abi::TASK_RUNNING);
 }
 
 fn child_ready(parent: usize, requested: usize) -> bool {
@@ -307,7 +350,7 @@ fn taskinfo(pid: usize, start: usize, buffer: usize, capacity: usize) -> isize {
     count as isize
 }
 
-fn memory_error(error: axerrno::AxError) -> isize {
+pub(crate) fn memory_error(error: axerrno::AxError) -> isize {
     if error == axerrno::AxError::NoMemory {
         mini_abi::ENOMEM
     } else {
@@ -340,6 +383,12 @@ pub fn cow_fault(
 
 pub fn syscall(pid: usize, frame: &TrapFrame, number: usize) -> isize {
     match number {
+        mini_abi::WRITE | mini_abi::READ => {
+            fd::io(pid, number, frame.regs.a0, frame.regs.a1, frame.regs.a2)
+        }
+        mini_abi::PIPE => fd::pipe(pid, frame.regs.a0),
+        mini_abi::CLOSE => fd::close(pid, frame.regs.a0),
+        mini_abi::DUP2 => fd::dup2(pid, frame.regs.a0, frame.regs.a1),
         mini_abi::BRK => TABLE
             .lock()
             .iter_mut()
@@ -389,7 +438,7 @@ pub(crate) fn run(case: &str, image: &[u8]) {
     run_with_argument(case, image, None);
 }
 
-pub(crate) fn run_with_argument(case: &str, image: &[u8], argument: Option<usize>) {
+pub(crate) fn supervise(case: &str, image: &[u8], argument: Option<usize>) -> (usize, i32, bool) {
     let (space, entry) = userspace::load(image).unwrap();
     let (task, completion, pid) = userspace::prepare_task(&space, entry, argument, None).unwrap();
     #[cfg(feature = "allocation-audit")]
@@ -407,6 +456,7 @@ pub(crate) fn run_with_argument(case: &str, image: &[u8], argument: Option<usize
             task: Arc::downgrade(&task),
             blocked_observed: false,
             space,
+            files: fd::standard(),
             completion: completion.clone(),
         });
         drop(table);
@@ -415,17 +465,19 @@ pub(crate) fn run_with_argument(case: &str, image: &[u8], argument: Option<usize
     completion
         .wait
         .wait_until(|| completion.reaped.load(Ordering::Acquire));
-    assert_eq!(
-        completion.status.load(Ordering::Relaxed),
-        23,
-        "process program {case}"
-    );
     let root = TABLE.lock()[0].take().unwrap();
     assert_eq!(root.pid, pid);
-    let blocked = root.blocked_observed;
+    (
+        pid,
+        completion.status.load(Ordering::Relaxed),
+        root.blocked_observed,
+    )
+}
+
+pub(crate) fn run_with_argument(case: &str, image: &[u8], argument: Option<usize>) {
+    let (pid, status, blocked) = supervise(case, image, argument);
+    assert_eq!(status, 23, "process program {case}");
     assert_eq!(blocked, !matches!(case, "preexited" | "orphan"));
-    drop(root);
-    drop(completion);
     for _ in 0..10000 {
         if TABLE.lock().iter().all(Option::is_none) {
             println!(
