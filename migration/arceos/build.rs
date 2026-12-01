@@ -6,6 +6,7 @@ fn checked(command: &mut Command) {
 }
 
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(file_probe)");
     println!("cargo:rerun-if-env-changed=MINIOS_RUST_USER_ELF");
     println!("cargo:rerun-if-env-changed=MINIOS_RUST_COW_ELF");
     println!("cargo:rerun-if-env-changed=MINIOS_RUST_HEAP_ELF");

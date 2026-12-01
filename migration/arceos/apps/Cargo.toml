@@ -50,3 +50,39 @@ path = "../../../user/src/bin/heapdemo.rs"
 [[bin]]
 name = "vmstat"
 path = "../../../user/src/bin/vmstat.rs"
+
+[[bin]]
+name = "mkdir"
+path = "../../../user/src/bin/mkdir.rs"
+
+[[bin]]
+name = "rmdir"
+path = "../../../user/src/bin/rmdir.rs"
+
+[[bin]]
+name = "rm"
+path = "../../../user/src/bin/rm.rs"
+
+[[bin]]
+name = "ls"
+path = "../../../user/src/bin/ls.rs"
+
+[[bin]]
+name = "pwd"
+path = "../../../user/src/bin/pwd.rs"
+
+[[bin]]
+name = "df"
+path = "../../../user/src/bin/df.rs"
+
+[[bin]]
+name = "writefile"
+path = "../../../user/src/bin/writefile.rs"
+
+[[bin]]
+name = "free"
+path = "../../../user/src/bin/free.rs"
+
+[[bin]]
+name = "ps"
+path = "../../../user/src/bin/ps.rs"

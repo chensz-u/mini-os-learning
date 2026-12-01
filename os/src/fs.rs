@@ -1,18 +1,14 @@
 //! A mounted easy-fs image; image creation belongs to the host packer.
 extern crate alloc;
-use alloc::alloc::{alloc_zeroed, dealloc};
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
-use core::alloc::Layout;
-use core::ptr::NonNull;
 #[cfg(file_probe)]
 use core::sync::atomic::AtomicUsize;
 use core::sync::atomic::{AtomicBool, Ordering};
-use easy_fs::{block_cache_sync_all, BlockDevice, EasyFileSystem, FsError, Inode, BLOCK_SZ};
+use easy_fs::{BlockDevice, EasyFileSystem, FsError, Inode};
 use spin::Mutex;
-use virtio_drivers::{Hal, MmioTransport, PhysAddr, VirtAddr, VirtIOBlk, VirtIOHeader};
 
-const BLOCKS: usize = 65536;
+pub(crate) const BLOCKS: usize = 65536;
 const FILE_LIMIT: usize = 1024 * 1024;
 const TOTAL_LIMIT: usize = 24 * FILE_LIMIT;
 const ENTRY_LIMIT: usize = 64;
@@ -22,112 +18,22 @@ const APPEND: usize = mini_abi::OPEN_APPEND;
 
 static ROOT: Mutex<Option<Arc<Inode>>> = Mutex::new(None);
 
-struct IdentityHal;
-impl Hal for IdentityHal {
-    fn dma_alloc(pages: usize) -> PhysAddr {
-        let Some(size) = pages.checked_mul(4096) else {
-            return 0;
-        };
-        let Ok(layout) = Layout::from_size_align(size, 4096) else {
-            return 0;
-        };
-        if size == 0 {
-            return 0;
-        }
-        // The supervisor heap is physically contiguous and identity mapped. The
-        // driver's DMA guard owns the pages until its matching deallocation.
-        unsafe { alloc_zeroed(layout) as usize }
+pub fn mount(disk: Arc<dyn BlockDevice>) -> bool {
+    let mut superblock = [0u8; easy_fs::BLOCK_SZ];
+    disk.read_block(0, &mut superblock);
+    if !valid_superblock(&superblock) {
+        return false;
     }
-    fn dma_dealloc(address: PhysAddr, pages: usize) -> i32 {
-        let Some(size) = pages.checked_mul(4096) else {
-            return -1;
-        };
-        let Ok(layout) = Layout::from_size_align(size, 4096) else {
-            return -1;
-        };
-        if address == 0 || size == 0 {
-            return -1;
-        }
-        unsafe {
-            dealloc(address as *mut u8, layout);
-        }
-        0
+    let filesystem = EasyFileSystem::open(disk);
+    let root = Arc::new(EasyFileSystem::root_inode(&filesystem));
+    if tree_usage(&root).is_err() {
+        return false;
     }
-    fn phys_to_virt(address: PhysAddr) -> VirtAddr {
-        address
-    }
-    fn virt_to_phys(address: VirtAddr) -> PhysAddr {
-        address
-    }
+    *ROOT.lock() = Some(root);
+    true
 }
 
-struct DeviceBlock(Mutex<VirtIOBlk<IdentityHal, MmioTransport>>);
-// The MMIO and queue pointers remain valid for this device's lifetime. All
-// accesses are serialized by the mutex, on one hart with SIE off in the kernel.
-unsafe impl Send for DeviceBlock {}
-unsafe impl Sync for DeviceBlock {}
-
-impl BlockDevice for DeviceBlock {
-    fn read_block(&self, block: usize, bytes: &mut [u8]) {
-        assert!(block < BLOCKS && bytes.len() == BLOCK_SZ);
-        let mut driver = self.0.lock();
-        driver.read_block(block, bytes).expect("VirtIO block read");
-        driver.ack_interrupt();
-    }
-    fn write_block(&self, block: usize, bytes: &[u8]) {
-        assert!(block < BLOCKS && bytes.len() == BLOCK_SZ);
-        let mut driver = self.0.lock();
-        driver
-            .write_block(block, bytes)
-            .expect("VirtIO block write");
-        driver.ack_interrupt();
-    }
-}
-
-/// Mount the existing fixed-size image. Missing devices/images keep M1 usable.
-pub fn init() -> bool {
-    if ROOT.lock().is_some() {
-        return true;
-    }
-    for address in (0x1000_1000usize..=0x1000_8000).step_by(4096) {
-        // QEMU may place its first attached disk at the last virtio-mmio slot.
-        let magic = unsafe { (address as *const u32).read_volatile() };
-        let device = unsafe { ((address + 8) as *const u32).read_volatile() };
-        if magic != 0x7472_6976 || device != 2 {
-            continue;
-        }
-        let capacity = unsafe {
-            ((address + 0x100) as *const u32).read_volatile() as u64
-                | (((address + 0x104) as *const u32).read_volatile() as u64) << 32
-        };
-        if capacity < BLOCKS as u64 {
-            return false;
-        }
-        let header = NonNull::new(address as *mut VirtIOHeader).unwrap();
-        let Ok(transport) = (unsafe { MmioTransport::new(header) }) else {
-            return false;
-        };
-        let Ok(driver) = VirtIOBlk::<IdentityHal, _>::new(transport) else {
-            return false;
-        };
-        let disk: Arc<dyn BlockDevice> = Arc::new(DeviceBlock(Mutex::new(driver)));
-        let mut superblock = [0u8; BLOCK_SZ];
-        disk.read_block(0, &mut superblock);
-        if !valid_superblock(&superblock) {
-            return false;
-        }
-        let filesystem = EasyFileSystem::open(disk);
-        let root = Arc::new(EasyFileSystem::root_inode(&filesystem));
-        if tree_usage(&root).is_err() {
-            return false;
-        }
-        *ROOT.lock() = Some(root);
-        return true;
-    }
-    false
-}
-
-fn valid_superblock(bytes: &[u8; BLOCK_SZ]) -> bool {
+fn valid_superblock(bytes: &[u8; easy_fs::BLOCK_SZ]) -> bool {
     // Exact layout produced by the host packer: 4096 inodes, 32 MiB image.
     let expected = [0x3b80_0001u32, BLOCKS as u32, 1, 1024, 16, 64494];
     expected.iter().enumerate().all(|(i, expected)| {
@@ -475,7 +381,7 @@ pub fn directory(start: usize, entries: &mut [mini_abi::FileInfo]) -> Result<usi
 /// virtio-drivers 0.1.0 has no block flush API. This is normal-close durability,
 /// without journaling or power-loss/crash recovery guarantees.
 pub fn sync() {
-    block_cache_sync_all();
+    easy_fs::block_cache_sync_all();
 }
 
 // Weak registry establishes inode identity without keeping deleted files alive.
@@ -590,7 +496,7 @@ pub fn statfs(file_fds: usize) -> Result<mini_abi::FsInfo, isize> {
     Ok(mini_abi::FsInfo {
         version: 1,
         struct_size: 112,
-        block_size: BLOCK_SZ as u64,
+        block_size: easy_fs::BLOCK_SZ as u64,
         data_blocks: physical.data_blocks as u64,
         free_data_blocks: physical.free_data_blocks as u64,
         inodes: physical.inodes as u64,
@@ -710,6 +616,14 @@ impl OpenFile {
         self.writable
     }
     pub fn read(&mut self, bytes: &mut [u8]) -> Result<usize, isize> {
+        self.read_with(bytes, |_| Ok(()))
+    }
+    /// Commit the shared cursor only after the destination accepts the bytes.
+    pub fn read_with(
+        &mut self,
+        bytes: &mut [u8],
+        deliver: impl FnOnce(&[u8]) -> Result<(), isize>,
+    ) -> Result<usize, isize> {
         if !self.readable {
             return Err(mini_abi::EBADF);
         }
@@ -717,6 +631,7 @@ impl OpenFile {
             .checked_add(bytes.len())
             .ok_or(mini_abi::EINVAL)?;
         let size = self.object.inode.read_at(self.offset, bytes);
+        deliver(&bytes[..size])?;
         self.offset += size;
         Ok(size)
     }
@@ -770,7 +685,7 @@ pub fn test_reclaims() -> isize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use easy_fs::{BlockDevice, EasyFileSystem, BLOCK_SZ};
+    use easy_fs::BLOCK_SZ;
     use std::vec;
     static TEST_LOCK: Mutex<()> = Mutex::new(());
 
@@ -801,6 +716,14 @@ mod tests {
         let mut read_only = open("note.txt", 0).unwrap();
         assert_eq!(read_only.write(b"bad"), Err(mini_abi::EBADF));
         let mut bytes = [0; 32];
+        assert_eq!(
+            read_only.read_with(&mut bytes, |data| {
+                assert_eq!(data, b"persistent note");
+                Err(mini_abi::ENOMEM)
+            }),
+            Err(mini_abi::ENOMEM)
+        );
+        assert_eq!(read_only.offset, 0);
         assert_eq!(read_only.read(&mut bytes), Ok(15));
         assert_eq!(&bytes[..15], b"persistent note");
         assert_eq!(read_only.read(&mut bytes), Ok(0));

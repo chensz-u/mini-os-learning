@@ -9,6 +9,10 @@ on:
       - "abi/**"
       - "learning-core/**"
       - "user/**"
+      - "easy-fs/**"
+      - "tools/fs-pack/**"
+      - "os/src/fs.rs"
+      - "Cargo.lock"
   push:
     branches: [main]
     paths:
@@ -19,6 +23,10 @@ on:
       - "abi/**"
       - "learning-core/**"
       - "user/**"
+      - "easy-fs/**"
+      - "tools/fs-pack/**"
+      - "os/src/fs.rs"
+      - "Cargo.lock"
   workflow_dispatch:
 permissions:
   contents: read
@@ -64,6 +72,15 @@ jobs:
           mkdir -p build/arceos-ci/shell
           for path in build/arceos/shell-*.log build/arceos/shell-result.json; do
             if test -f "$path"; then mv "$path" build/arceos-ci/shell/; fi
+          done
+          exit "$status"
+      - name: Verify creation, clean reboot and disk-space recovery
+        run: |
+          status=0
+          python3 migration/arceos/disk_shell.py --check || status=$?
+          mkdir -p build/arceos-ci/disk
+          for path in build/arceos/disk-shell-*.log build/arceos/disk-shell-result.json; do
+            if test -f "$path"; then mv "$path" build/arceos-ci/disk/; fi
           done
           exit "$status"
       - uses: actions/upload-artifact@v4

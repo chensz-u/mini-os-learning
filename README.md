@@ -6,7 +6,7 @@
 
 同日后续的[异常、分配失败与进程记录](docs/iterations/2026-11-10-arceos-failure-process.md)接入用户同步异常隔离、失败回滚、eager fork、有限进程表和阻塞 wait，具体结果不与下文旧 MiniOS 的验收统计混用。
 
-此后继续接入 [exec/execv 事务替换](migration/arceos/EXEC.md)，并将 [COW fork](migration/arceos/COW.md) 设为迁移入口默认模式：父子共享数据页，写入时复制；内核写回与分配失败也经过同一事务路径。真实 Rust 用户程序连续执行 64 轮 fork/写入/阻塞回收。[按需堆](migration/arceos/HEAP.md)已接入 BRK、首次访问缺页及跨页写回。原版[用户 Shell](docs/iterations/2026-12-01-arceos-user-shell.md) 已能从内置 ELF 目录启动命令并执行管道。
+此后继续接入 [exec/execv 事务替换](migration/arceos/EXEC.md)，并将 [COW fork](migration/arceos/COW.md) 设为迁移入口默认模式：父子共享数据页，写入时复制；内核写回与分配失败也经过同一事务路径。真实 Rust 用户程序连续执行 64 轮 fork/写入/阻塞回收。[按需堆](migration/arceos/HEAP.md)已接入 BRK、首次访问缺页及跨页写回。原版[用户 Shell](docs/iterations/2026-12-01-arceos-user-shell.md) 已能从内置 ELF 目录启动命令并执行管道。[磁盘入口](docs/iterations/2026-12-01-arceos-disk-shell.md) 使用 ArceOS VirtIO 访问同格式 easy-fs 镜像，已经过三次启动读写与回收验收。
 
 使用 Rust 在 QEMU RISC-V64 `virt` 中逐步制作的小型教学操作系统。面向学过一点 C 和计算机组成、正在学习 Rust 的学生，提供 22 章中文教程、19 项实验、可运行历史快照和真实 QEMU 检查。
 

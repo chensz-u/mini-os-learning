@@ -17,7 +17,7 @@ pub(crate) fn exec_prepare(
     process::read_user(pid, pointer, &mut bytes[..length])?;
     let text = core::str::from_utf8(&bytes[..length]).map_err(|_| mini_abi::EINVAL)?;
     let parsed = learning_core::command::Command::parse(text).map_err(|_| mini_abi::EINVAL)?;
-    exec_image(&parsed.args()[..parsed.len()])
+    exec_image(pid, &parsed.args()[..parsed.len()])
 }
 
 fn execv_prepare(
@@ -63,14 +63,18 @@ fn execv_prepare(
         args[index] = core::str::from_utf8(&storage[index][..lengths[index]])
             .map_err(|_| mini_abi::EINVAL)?;
     }
-    exec_image(&args[..count])
+    exec_image(pid, &args[..count])
 }
 
-fn exec_image(args: &[&str]) -> Result<(UserMemory, TrapFrame), isize> {
+fn exec_image(_pid: usize, args: &[&str]) -> Result<(UserMemory, TrapFrame), isize> {
     if args.is_empty() || args[0].is_empty() {
         return Err(mini_abi::EINVAL);
     }
-    #[cfg(feature = "user-shell")]
+    #[cfg(feature = "disk-shell")]
+    let program = process::read_program(_pid, args[0])?;
+    #[cfg(feature = "disk-shell")]
+    let image = program.as_slice();
+    #[cfg(all(feature = "user-shell", not(feature = "disk-shell")))]
     let image = crate::catalog::lookup(args[0]).ok_or(mini_abi::ENOENT)?;
     #[cfg(not(feature = "user-shell"))]
     let image: &[u8] = match args[0] {
@@ -223,7 +227,8 @@ fn exec_allocation_check(baseline: (usize, usize)) {
             let command =
                 learning_core::command::Command::parse("exec-target 'two words' ''").unwrap();
             axalloc::failure::arm(kind, usize::MAX, allocation_owner);
-            let prepared = exec_image(&command.args()[..command.len()]).unwrap();
+            let prepared =
+                exec_image(allocation_owner(), &command.args()[..command.len()]).unwrap();
             let (count, triggered) = axalloc::failure::finish();
             drop(prepared);
             let after = userspace::resources();

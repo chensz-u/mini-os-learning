@@ -58,6 +58,10 @@ exec/execv 已接入独立新空间准备与一次提交，保留 PID、父子�
 
 ArceOS 的 `axstd::process::exit` 关闭整机，不可用作用户进程 exit。本入口使用 `axtask::exit` 结束非初始用户任务，使用任务持有的 UspaceContext 进入用户态；不在内核栈 trap 保存区放置该初始现场，不启用第二套页分配器或调度器。
 
-ArceOS 默认文件系统与原 easy-fs 镜像格式不同；迁移期间禁止连接两个旧工作区的手动 `build/fs.img`。后续磁盘适配只使用独立副本。
+## 从磁盘运行 Shell
+
+在仓库根目录执行 `python3 migration/arceos/disk_shell.py`。首次启动会在 `build/arceos/disks/shell.img` 创建专用的 32 MiB easy-fs 镜像，写入 18 个普通应用和空的 `note.txt`。以后启动复用该文件，修改会保留。普通应用更新后，已有镜像继续使用原有的程序。
+
+验收入口 `python3 migration/arceos/disk_shell.py --check` 每次新建测试镜像，通过三个独立 QEMU 进程检查创建、重启读回、删除和空间回收。旧工作区的手动镜像有独立路径。[磁盘迁移记录](../../docs/iterations/2026-12-01-arceos-disk-shell.md)
 
 详细步骤见 [迁移计划](../../docs/plans/2026-11-09-arceos-migration.md)。

@@ -9,6 +9,10 @@ use kspin::SpinNoIrq;
 use std::{println, sync::Arc};
 
 mod fd;
+#[cfg(feature = "disk-shell")]
+mod filesystem;
+#[cfg(feature = "disk-shell")]
+pub(crate) use filesystem::read_program;
 const CAPACITY: usize = 8;
 pub const FORK_MODE: &str = if cfg!(feature = "eager-fork") {
     "eager"
@@ -24,6 +28,8 @@ struct Process {
     blocked_observed: bool,
     space: UserMemory,
     files: fd::Table,
+    #[cfg(feature = "disk-shell")]
+    cwd: Arc<easy_fs::Inode>,
     completion: Arc<Completion>,
 }
 static TABLE: SpinNoIrq<[Option<Process>; CAPACITY]> = SpinNoIrq::new([const { None }; CAPACITY]);
@@ -124,7 +130,7 @@ pub fn exited(pid: usize, status: i32) {
         }
     }
     drop(table);
-    drop(released);
+    fd::release(released);
     collect_orphans();
     EVENTS.notify_all(false);
 }
@@ -176,6 +182,8 @@ fn fork(pid: usize, frame: &TrapFrame) -> isize {
         Err(_) => return mini_abi::ENOMEM,
     };
     let files = parent.files.clone();
+    #[cfg(feature = "disk-shell")]
+    let cwd = parent.cwd.clone();
     drop(table);
     let mut child_frame = *frame;
     child_frame.sepc += 4;
@@ -205,6 +213,8 @@ fn fork(pid: usize, frame: &TrapFrame) -> isize {
         blocked_observed: false,
         space,
         files,
+        #[cfg(feature = "disk-shell")]
+        cwd,
         completion,
     });
     drop(table);
@@ -386,6 +396,19 @@ pub fn syscall(pid: usize, frame: &TrapFrame, number: usize) -> isize {
         mini_abi::WRITE | mini_abi::READ => {
             fd::io(pid, number, frame.regs.a0, frame.regs.a1, frame.regs.a2)
         }
+        #[cfg(feature = "disk-shell")]
+        mini_abi::OPEN
+        | mini_abi::UNLINK
+        | mini_abi::MKDIR
+        | mini_abi::RMDIR
+        | mini_abi::CHDIR
+        | mini_abi::GETCWD
+        | mini_abi::READDIRAT
+        | mini_abi::READDIR
+        | mini_abi::STATFS => {
+            filesystem::dispatch(pid, number, [frame.regs.a0, frame.regs.a1, frame.regs.a2])
+                .unwrap_or_else(|e| e)
+        }
         mini_abi::PIPE => fd::pipe(pid, frame.regs.a0),
         mini_abi::CLOSE => fd::close(pid, frame.regs.a0),
         mini_abi::DUP2 => fd::dup2(pid, frame.regs.a0, frame.regs.a1),
@@ -424,6 +447,28 @@ pub fn syscall(pid: usize, frame: &TrapFrame, number: usize) -> isize {
                 .copy_vm_info(frame.regs.a0)
                 .map_or_else(memory_error, |_| 0)
         }
+        mini_abi::MEMINFO => with_memory(pid, |space| {
+            let allocator = axalloc::global_allocator();
+            space
+                .prepare_write(frame.regs.a0, 32)
+                .map_err(memory_error)?;
+            let used = allocator.used_bytes();
+            let fields = [
+                used + allocator.available_bytes(),
+                used,
+                allocator.used_pages(),
+                CAPACITY,
+            ];
+            let mut bytes = [0u8; 32];
+            for (chunk, field) in bytes.chunks_exact_mut(8).zip(fields) {
+                chunk.copy_from_slice(&field.to_le_bytes());
+            }
+            space
+                .write_user(frame.regs.a0.into(), &bytes)
+                .map_err(memory_error)?;
+            Ok(0)
+        })
+        .unwrap_or_else(|e| e),
         mini_abi::TASKINFO => taskinfo(pid, frame.regs.a0, frame.regs.a1, frame.regs.a2),
         mini_abi::YIELD => {
             axtask::yield_now();
@@ -457,6 +502,8 @@ pub(crate) fn supervise(case: &str, image: &[u8], argument: Option<usize>) -> (u
             blocked_observed: false,
             space,
             files: fd::standard(),
+            #[cfg(feature = "disk-shell")]
+            cwd: crate::storage::root(),
             completion: completion.clone(),
         });
         drop(table);

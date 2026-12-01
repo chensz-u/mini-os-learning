@@ -25,7 +25,7 @@ bash "$here/env.sh" env RUSTFLAGS="-C link-arg=-T$here/rust-user/linker.ld -C li
 export MINIOS_RUST_USER_ELF="$user_target/riscv64gc-unknown-none-elf/release/minios-user-probe"
 export MINIOS_RUST_COW_ELF="$user_target/riscv64gc-unknown-none-elf/release/cow_process"
 export MINIOS_RUST_HEAP_ELF="$user_target/riscv64gc-unknown-none-elf/release/heap_model"
-if [[ ",${MINIOS_ARCEOS_FEATURES:-}," == *,user-shell,* ]]; then
+if [[ ",${MINIOS_ARCEOS_FEATURES:-}," == *,user-shell,* || ",${MINIOS_ARCEOS_FEATURES:-}," == *,disk-shell,* ]]; then
     bash "$here/env.sh" env RUSTFLAGS="-C link-arg=-T$here/rust-user/linker.ld -C link-arg=--no-relax" \
         cargo build --locked --manifest-path "$here/apps/Cargo.toml" \
         --target riscv64gc-unknown-none-elf --target-dir "$target/apps" --release

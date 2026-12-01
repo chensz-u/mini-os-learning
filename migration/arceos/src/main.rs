@@ -3,17 +3,22 @@
 #![feature(allocator_api)]
 
 extern crate axstd as std;
-#[cfg(feature = "user-shell")]
+#[cfg(all(feature = "user-shell", not(feature = "disk-shell")))]
 mod catalog;
 mod console;
 mod cow;
 mod cow_bench;
+#[cfg(feature = "disk-shell")]
+mod disk;
 mod exec;
 #[cfg(feature = "allocation-audit")]
 mod heap_audit;
 mod memory;
 mod pipe;
 mod process;
+#[cfg(feature = "disk-shell")]
+#[path = "../../../os/src/fs.rs"]
+mod storage;
 mod userspace;
 
 use core::time::Duration;
@@ -23,11 +28,17 @@ use std::{println, thread, vec::Vec};
 #[cfg(feature = "user-shell")]
 #[unsafe(no_mangle)]
 fn main() {
-    let (_, status, _) = process::supervise(
-        "shell",
-        include_bytes!(concat!(env!("MINIOS_SHELL_APP_DIR"), "/shell")),
-        Some(0),
-    );
+    #[cfg(feature = "disk-shell")]
+    let image = {
+        disk::mount().expect("mount MiniOS disk");
+        println!("MINIOS ARCEOS mounted easy-fs blocks=65536 size=512");
+        storage::read_program("shell").expect("load disk Shell")
+    };
+    #[cfg(not(feature = "disk-shell"))]
+    let image = include_bytes!(concat!(env!("MINIOS_SHELL_APP_DIR"), "/shell"));
+    let (_, status, _) = process::supervise("shell", image.as_slice(), Some(0));
+    #[cfg(feature = "disk-shell")]
+    disk::sync().expect("flush MiniOS disk");
     println!("MINIOS ARCEOS shell stopped status={status}");
 }
 

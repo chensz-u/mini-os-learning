@@ -57,7 +57,7 @@ PROGRAMS = {
 }
 
 
-def verify(text, commands):
+def verify(text, commands, programs=PROGRAMS):
     if any(word in text for word in ('USER PANIC', 'panicked at', 'Unhandled trap')):
         raise AssertionError('unexpected panic or kernel trap')
     sections = text.split('mini-os> ')
@@ -74,8 +74,8 @@ def verify(text, commands):
             raise AssertionError(f'{cmd}: command echo {first!r}')
         if cmd == 'help' and 'help history shutdown;' not in tail:
             raise AssertionError('help output missing')
-        if cmd in PROGRAMS:
-            expected, statuses = PROGRAMS[cmd]
+        if cmd in programs:
+            expected, statuses = programs[cmd]
             if expected and tail.splitlines().count(expected) != 1:
                 raise AssertionError(f'{cmd}: incorrect program output')
             stages = re.findall(r'^\[shell\] stage=(\d+) child=(\d+) exit=(-?\d+)$', tail, re.M)
