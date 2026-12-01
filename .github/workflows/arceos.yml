@@ -1,0 +1,65 @@
+name: ArceOS migration
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/arceos.yml"
+      - ".gitmodules"
+      - "third_party/arceos"
+      - "migration/arceos/**"
+      - "abi/**"
+      - "learning-core/**"
+      - "user/**"
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/arceos.yml"
+      - ".gitmodules"
+      - "third_party/arceos"
+      - "migration/arceos/**"
+      - "abi/**"
+      - "learning-core/**"
+      - "user/**"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  migrate:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+          persist-credentials: false
+      - name: RISC-V tools and locked migration toolchain
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y qemu-system-misc binutils-riscv64-linux-gnu
+          bash migration/arceos/setup.sh
+      - name: Host checks
+        run: |
+          python3 -m unittest discover -s migration/arceos -p 'test_*.py'
+          bash migration/arceos/env.sh cargo fmt --manifest-path migration/arceos/Cargo.toml -- --check
+          bash migration/arceos/env.sh cargo fmt --manifest-path migration/arceos/rust-user/Cargo.toml -- --check
+      - name: Boot default COW, COW allocation audit and eager allocation audit
+        run: |
+          run_case() {
+            name=$1
+            shift
+            status=0
+            python3 migration/arceos/check.py "$@" || status=$?
+            mkdir -p "build/arceos-ci/$name"
+            for path in build/arceos/*.log build/arceos/*result.json; do
+              if test -f "$path"; then mv "$path" "build/arceos-ci/$name/"; fi
+            done
+            return "$status"
+          }
+          run_case cow
+          run_case cow-audit --allocation-audit
+          run_case eager-audit --allocation-audit --eager-fork
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: arceos-qemu-evidence
+          path: build/arceos-ci/
+          if-no-files-found: ignore
