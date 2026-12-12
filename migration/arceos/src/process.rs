@@ -129,7 +129,7 @@ pub fn exited(pid: usize, status: i32) {
     let mut table = TABLE.lock();
     if let Some(p) = table.iter_mut().flatten().find(|p| p.pid == pid) {
         #[cfg(feature = "disk-shell")]
-        if let Err(error) = p.space.flush_mappings() {
+        if let Err(error) = p.space.flush_on_exit() {
             println!("MINIOS ARCEOS exit writeback pid={pid} error={error}");
             crate::storage::FileMapping::defer_error();
         }
@@ -422,6 +422,7 @@ pub fn syscall(pid: usize, frame: &TrapFrame, number: usize) -> isize {
         | mini_abi::READDIRAT
         | mini_abi::READDIR
         | mini_abi::FSTAT
+        | mini_abi::FSYNC
         | mini_abi::STATFS => {
             filesystem::dispatch(pid, number, [frame.regs.a0, frame.regs.a1, frame.regs.a2])
                 .unwrap_or_else(|e| e)

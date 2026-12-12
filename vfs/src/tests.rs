@@ -553,6 +553,10 @@ fn mapped_writeback_is_positional_and_cannot_grow_or_retarget_the_inode() {
 fn mapped_writeback_failure_keeps_cached_prefix_and_cursor_in_agreement() {
     struct Resident(Mutex<[u8; 4]>);
     impl MappedPages for Resident {
+        fn writeback(&self) -> Result<(), isize> {
+            panic!("ordinary I/O must not flush unrelated mapped bytes")
+        }
+
         fn overlay(&self, offset: usize, dst: &mut [u8]) {
             dst.copy_from_slice(&self.0.lock()[offset..offset + dst.len()]);
         }

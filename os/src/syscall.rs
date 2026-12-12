@@ -432,6 +432,17 @@ unsafe fn dispatch_inner(id: usize, args: [usize; 3]) -> isize {
                 Some(Entry::File(alloc::sync::Arc::new(spin::Mutex::new(file))));
             fd as isize
         }
+        FSYNC => {
+            if !matches!(
+                TASKS[CURRENT].files.get(args[0]),
+                Some(Some(Entry::File(_)))
+            ) {
+                return EBADF;
+            }
+            // The teaching kernel has no user file mappings and uses a
+            // writethrough device. Drain its shared filesystem block cache.
+            crate::fs::try_sync().map_or_else(|error| error, |_| 0)
+        }
         CLOSE => {
             let Some(entry) = TASKS[CURRENT].files.get_mut(args[0]).and_then(Option::take) else {
                 return EBADF;

@@ -121,6 +121,22 @@ pub(super) fn dispatch(pid: usize, op: usize, [a, b, c]: [usize; 3]) -> Result<i
             }
             Ok(0)
         }
+        FSYNC => {
+            let Some(Entry::File(file)) = p.files.get(a).and_then(Option::as_ref) else {
+                return Err(EBADF);
+            };
+            let pages = file.lock().mapped_pages();
+            if let Some(pages) = pages {
+                let result = pages.writeback();
+                // A later page may fail after earlier pages became clean.
+                // Restore write tracking in every alias before returning.
+                super::mapping::rearm(&mut *table);
+                result?;
+            }
+            // Even a clean file must retry a previously failed barrier.
+            crate::disk::sync()?;
+            Ok(0)
+        }
         FSTAT => {
             if c != size_of::<FileStat>() {
                 return Err(EINVAL);

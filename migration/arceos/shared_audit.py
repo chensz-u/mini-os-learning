@@ -1,4 +1,4 @@
-"""Exercise shared file mappings on a private disk with a single failed write."""
+"""Exercise shared file mappings on a private disk with targeted I/O errors."""
 import argparse
 import datetime
 import json
@@ -8,26 +8,35 @@ import subprocess
 import tempfile
 
 from disk_shell import ROOT, build, digest, disk_directory, staged_apps, qemu
-from disk_device import inject, unique_sector, verify_device_errors
+from disk_device import error_rule, inject, unique_sector, verify_device_errors
+from shell_session import exchange
 
 
 def now():
     return datetime.datetime.now(datetime.timezone.utc).isoformat()
 
 
-def verify(text, phase, mode, sector):
-    if re.search(r'panic|MINIOS ARCEOS .*fault |MINIOS ARCEOS exit writeback', text, re.I):
+def verify(text, phase, mode, sector, *, second=None, foreign=None):
+    if re.search(r'panic|MINIOS ARCEOS .*fault |Unhandled trap', text, re.I):
         raise AssertionError('unexpected guest fault')
     write = phase == 'write'
-    verify_device_errors(text, 'write-once' if write else 'reopen', sector if write else None)
+    if second is None or not write:
+        if 'MINIOS ARCEOS exit writeback' in text:
+            raise AssertionError('unexpected exit writeback error')
+        verify_device_errors(text, 'write-once' if write else 'reopen', sector if write else None)
+    elif text.splitlines().count('MINIOS ARCEOS disk state=aborted') or len({second, sector, foreign}) != 3:
+        raise AssertionError('invalid sync fixture or aborted volume')
     launches = re.findall(r'^MINIOS ARCEOS process launch case=io-init pid=([1-9]\d*)$', text, re.M)
     if len(launches) != 1:
         raise AssertionError('missing or duplicate io-init')
     parent = launches[0]
     start = text.index(f'MINIOS ARCEOS process launch case=io-init pid={parent}')
-    prefixes = ('USER shared', 'MINIOS ARCEOS disk error', 'MINIOS ARCEOS exec ',
+    if 'MINIOS ARCEOS disk error' in text[:start] or 'MINIOS ARCEOS exit writeback' in text[:start]:
+        raise AssertionError('device failed before guest launch')
+    prefixes = ('USER shared', 'USER sync', 'MINIOS ARCEOS disk error', 'MINIOS ARCEOS exec ',
                 'MINIOS ARCEOS process fork', 'MINIOS ARCEOS process waited',
-                'MINIOS ARCEOS process exit', 'MINIOS ARCEOS io-init stopped')
+                'MINIOS ARCEOS process exit', 'MINIOS ARCEOS exit writeback',
+                'MINIOS ARCEOS io-init stopped')
     rows = iter(line for line in text[start:].splitlines() if line.startswith(prefixes))
 
     def take(pattern):
@@ -48,7 +57,12 @@ def verify(text, phase, mode, sector):
         take(f'MINIOS ARCEOS process waited parent={parent} child={pid} status={status}')
 
     result = dict(parent=int(parent))
-    if write:
+    if second is not None:
+        if write:
+            result['child'] = verify_sync(take, fork, wait, sector, second, foreign)
+        else:
+            take('USER sync reboot sample=FDHZ,CYld,Tndin! foreign=!ELF,Follow size=8198')
+    elif write:
         take('USER shared alias value=A private=P readonly=-13 truncate=-16 gap=-12')
         take(f'MINIOS ARCEOS disk error op=write sector={sector} errno=-5')
         take('USER shared sync failure=-5 retry=0 value=A')
@@ -91,13 +105,45 @@ def verify(text, phase, mode, sector):
     return result
 
 
-def run(eager):
+def inspect_sectors(image, sectors):
+    with image.open('rb') as disk:
+        blocks = []
+        for sector in sectors:
+            disk.seek(512 * sector)
+            blocks.append(disk.read(512))
+    expected = [b'FDHF' + b'a' * 508, b'Cold' + b'b' * 508,
+                b'Tnding'.ljust(512, b'\0'), b'\x7fELF' + b'c' * 508]
+    if blocks != expected:
+        raise AssertionError(f'live fsync mismatch: {[b[:6] for b in blocks]}')
+    return [b.hex() for b in blocks]
+
+
+def verify_sync(take, fork, wait, sector, second, foreign):
+    take(f'MINIOS ARCEOS disk error op=write sector={sector} errno=-5')
+    take(r'USER sync failed-write errno=-5 mapped=70 read=\[70, 68, 76, 70\]')
+    take('MINIOS ARCEOS disk error op=flush errno=-5')
+    take('USER sync barrier=-5 retry=0 cursor=a data=FDLF')
+    child = fork()
+    take(f'USER sync child={child} dirty=3 unrelated=2 fd-reused=1')
+    take(f'MINIOS ARCEOS disk error op=write sector={second} errno=-5')
+    take(f'USER sync partial child={child} page=1 result=-5')
+    take(f'USER sync checkpoint child={child} retry=0 probe=ready')
+    take(f'USER sync child={child} after-barrier=Z,Y,!')
+    take(f'MINIOS ARCEOS disk error op=write sector={foreign} errno=-5')
+    take(f'MINIOS ARCEOS exit writeback pid={child} error=-5')
+    wait(child, 45)
+    take(r'USER sync exit-error=-5 retry=0 observed=\[70, 68, 72, 90\]')
+    take(f'USER sync joined child={child} status=45 cursor=a')
+    return int(child)
+
+
+def run(eager, sync=False):
     out = ROOT / 'build/arceos'
     out.mkdir(parents=True, exist_ok=True)
     mode = 'eager' if eager else 'cow'
     features = 'disk-io-audit' + (',eager-fork' if eager else '')
     report = dict(started_utc=now(), fork_mode=mode, runs=[], status='failed')
-    prefix = 'shared-' + mode
+    prefix = ('sync-' if sync else 'shared-') + mode
     try:
         target, packer = build(features, out / (prefix + '-build.log'))
         kernel = out / 'arceos_riscv64-qemu-virt.bin'
@@ -106,32 +152,56 @@ def run(eager):
             directory = Path(temp)
             image = directory / 'test.img'
             sample = bytes([127]) + b'ELF' + b'a' * 4092 + b'b' * 4096 + b'ending'
-            with staged_apps(target, directory, (), 'map_shared') as bundle:
+            if sync:
+                sample = sample[:4096] + b'cold' + sample[4100:]
+                foreign = b'\x7fELF' + b'c' * 4092 + b'follow'
+            with staged_apps(target, directory, (), 'map_sync' if sync else 'map_shared') as bundle:
                 (bundle / 'sample').write_bytes(sample)
+                if sync:
+                    (bundle / 'foreign').write_bytes(foreign)
                 report['user_sha256'] = digest(bundle / 'io-init')
                 subprocess.run([packer, image, bundle], check=True)
-            sector = unique_sector(image.read_bytes(), sample[:512])
+            raw = image.read_bytes()
+            sector = unique_sector(raw, sample[:512])
             report['sector'] = sector
+            extra = ''
+            second = other = None
+            if sync:
+                second = unique_sector(raw, sample[4096:4608])
+                tail = unique_sector(raw, sample[8192:].ljust(512, b'\0'))
+                other = unique_sector(raw, foreign[:512])
+                report['sectors'] = [sector, second, tail, other]
+                extra = (error_rule('write_aio', second, once=True)
+                         + error_rule('write_aio', other, once=True)
+                         + error_rule('flush_to_disk', once=True))
+            del raw
             for phase in ('write', 'reboot'):
                 argv = qemu(kernel, image)
                 if phase == 'write':
-                    report['rule'] = inject(argv, directory / 'fault.conf', 'write_aio', sector, once=True)
+                    report['rule'] = inject(argv, directory / 'fault.conf', 'write_aio', sector,
+                                            once=True, extra_rules=extra)
                 serial = out / (prefix + '-' + phase + '.log')
                 record = dict(phase=phase, command=argv, before=digest(image))
                 if phase == 'reboot' and record['before'] != report['runs'][0]['after']:
                     raise AssertionError('unexpected disk change before reboot')
                 report['runs'].append(record)
                 with serial.open('wb') as log:
-                    record['qemu_exit'] = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=log,
-                                                         stderr=subprocess.STDOUT, timeout=150).returncode
+                    if sync and phase == 'write':
+                        def checkpoint():
+                            record['checkpoint'] = inspect_sectors(image, report['sectors'])
+                        exchange(argv, log, [(b' probe=ready', b'R')], timeout=60, before_send=checkpoint)
+                        record['qemu_exit'] = 0
+                    else:
+                        record['qemu_exit'] = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=log,
+                                                             stderr=subprocess.STDOUT, timeout=150).returncode
                 record.update(serial_sha256=digest(serial), after=digest(image))
                 if record['qemu_exit']:
                     raise AssertionError(f'QEMU failed; see {serial}')
                 text = serial.read_text(errors='replace')
-                record['verified'] = verify(text, phase, mode, sector)
+                record['verified'] = verify(text, phase, mode, sector, second=second, foreign=other)
                 record['offline'] = subprocess.check_output([packer, image, '--check'], text=True).strip()
             report['status'] = 'passed'
-            print(f'Shared mapping: {mode} write and reboot verified')
+            print(f'{prefix}: write and reboot verified')
     finally:
         report['ended_utc'] = now()
         (out / (prefix + '-result.json')).write_text(json.dumps(report, indent=2))
@@ -140,4 +210,6 @@ def run(eager):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--eager-fork', action='store_true')
-    run(parser.parse_args().eager_fork)
+    parser.add_argument('--sync', action='store_true')
+    args = parser.parse_args()
+    run(args.eager_fork, args.sync)

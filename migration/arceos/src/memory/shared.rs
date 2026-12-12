@@ -95,21 +95,18 @@ impl SharedFile {
         Ok(page)
     }
 
-    pub(super) fn flush(&self, start: usize, end: usize) -> Result<(), isize> {
-        for offset in (start..end.min(crate::storage::FILE_LIMIT)).step_by(PAGE) {
-            let Some(page) = self.pages.lock()[offset / PAGE].upgrade() else {
-                continue;
-            };
-            let dirty = &page.file.as_ref().expect("indexed file page").dirty;
-            if dirty.load(Ordering::Relaxed) {
-                // User execution is suspended on this hart. write_back never
-                // calls the ordinary file-write notification for this buffer.
-                let bytes = unsafe {
-                    core::slice::from_raw_parts(phys_to_virt(page.physical).as_ptr(), PAGE)
-                };
-                self.file.lock().write_back(offset, bytes)?;
-                dirty.store(false, Ordering::Relaxed);
-            }
+    pub(super) fn flush_page(&self, offset: usize) -> Result<(), isize> {
+        let Some(page) = self.pages.lock()[offset / PAGE].upgrade() else {
+            return Ok(());
+        };
+        let dirty = &page.file.as_ref().expect("indexed file page").dirty;
+        if dirty.load(Ordering::Relaxed) {
+            // User execution is suspended on this hart. write_back never
+            // calls the ordinary file-write notification for this buffer.
+            let bytes =
+                unsafe { core::slice::from_raw_parts(phys_to_virt(page.physical).as_ptr(), PAGE) };
+            self.file.lock().write_back(offset, bytes)?;
+            dirty.store(false, Ordering::Relaxed);
         }
         Ok(())
     }
@@ -142,6 +139,13 @@ impl Drop for SharedFile {
 }
 
 impl MappedPages for SharedFile {
+    fn writeback(&self) -> Result<(), isize> {
+        for offset in (0..crate::storage::FILE_LIMIT).step_by(PAGE) {
+            self.flush_page(offset)?;
+        }
+        Ok(())
+    }
+
     fn overlay(&self, offset: usize, bytes: &mut [u8]) {
         // Read destinations are kernel staging buffers or unpublished pages.
         self.visit(offset, offset + bytes.len(), |a, b, page| unsafe {

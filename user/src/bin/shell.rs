@@ -6,6 +6,34 @@ static mut HISTORY: [[u8; 255]; 8] = [[0; 255]; 8];
 static mut HISTORY_LENGTHS: [usize; 8] = [0; 8];
 static mut HISTORY_COUNT: usize = 0;
 
+fn sync_file(path: &str) {
+    let fd = open(path, OPEN_READ_ONLY);
+    let result = if fd < 0 {
+        fd
+    } else {
+        let synced = fsync(fd as usize);
+        let closed = close(fd as usize);
+        if synced < 0 {
+            synced
+        } else {
+            closed
+        }
+    };
+    if result < 0 {
+        println_to(
+            2,
+            format_args!(
+                "[shell] sync: {}: {} ({})",
+                path,
+                result,
+                errno_name(result)
+            ),
+        );
+    } else {
+        println!("[shell] synced {}", path);
+    }
+}
+
 #[inline(never)]
 fn execute(line: &str) {
     if line.is_empty() {
@@ -18,7 +46,7 @@ fn execute(line: &str) {
             return;
         }
     };
-    let builtin = |name: &str| matches!(name, "help" | "history" | "shutdown" | "cd");
+    let builtin = |name: &str| matches!(name, "help" | "history" | "shutdown" | "cd" | "sync");
     let first = pipeline.stage(0).unwrap();
     let args = first.command.args();
     if pipeline.len() == 1
@@ -43,10 +71,16 @@ fn execute(line: &str) {
                     );
                 }
             }
+        } else if args[0] == "sync" {
+            if first.command.len() != 2 {
+                println_to(2, format_args!("[shell] usage: sync FILE"));
+            } else {
+                sync_file(args[1]);
+            }
         } else if first.command.len() != 1 {
             println_to(2, format_args!("[shell] built-ins take no arguments"));
         } else if args[0] == "help" {
-            println!("help history shutdown; cd [PATH]; pwd; ls [PATH] ps free df; mkdir PATH...; rmdir PATH...; rm NAME...; cat [file] | upper | wc; < input, > truncate, >> append");
+            println!("help history shutdown; cd [PATH]; sync FILE; pwd; ls [PATH] ps free df; mkdir PATH...; rmdir PATH...; rm NAME...; cat [file] | upper | wc; < input, > truncate, >> append");
         } else if args[0] == "shutdown" {
             syscall(SHUTDOWN, [0; 3]);
         }

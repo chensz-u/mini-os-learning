@@ -19,6 +19,8 @@ pub const OPEN: usize = 56;
 pub const CLOSE: usize = 57;
 /// MiniOS FSTAT V1, regular files only. The descriptor is never advanced.
 pub const FSTAT: usize = 80;
+/// Sync shared pages of a regular file and wait for the volume barrier.
+pub const FSYNC: usize = 82;
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct FileStat {

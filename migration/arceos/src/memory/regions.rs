@@ -156,6 +156,16 @@ impl UserMemory {
 
     #[cfg(feature = "disk-shell")]
     fn flush_range(&self, start: usize, end: usize) -> Result<(), isize> {
+        self.visit_shared(start, end, |cache, offset| cache.flush_page(offset))
+    }
+
+    #[cfg(feature = "disk-shell")]
+    fn visit_shared(
+        &self,
+        start: usize,
+        end: usize,
+        mut visit: impl FnMut(&shared::SharedFile, usize) -> Result<(), isize>,
+    ) -> Result<(), isize> {
         for r in self
             .regions
             .iter()
@@ -164,7 +174,9 @@ impl UserMemory {
             if let Backing::Shared { cache, .. } = &r.backing {
                 let offset = r.offset + (start.max(r.start) - r.start);
                 let limit = r.offset + (end.min(r.end) - r.start);
-                cache.flush(offset, limit)?;
+                for page in (offset..limit.min(crate::storage::FILE_LIMIT)).step_by(PAGE) {
+                    visit(cache, page)?;
+                }
             }
         }
         Ok(())
@@ -173,6 +185,20 @@ impl UserMemory {
     #[cfg(feature = "disk-shell")]
     pub(crate) fn flush_mappings(&self) -> Result<(), isize> {
         self.flush_range(0, heap::LIMIT)
+    }
+
+    /// Exit cannot keep the old address space available for a retry. Record
+    /// the first error and still give later pages and files a chance to drain.
+    #[cfg(feature = "disk-shell")]
+    pub(crate) fn flush_on_exit(&self) -> Result<(), isize> {
+        let mut first_error = None;
+        self.visit_shared(0, heap::LIMIT, |cache, offset| {
+            if let Err(error) = cache.flush_page(offset) {
+                first_error.get_or_insert(error);
+            }
+            Ok(())
+        })?;
+        first_error.map_or(Ok(()), Err)
     }
 
     #[cfg(feature = "disk-shell")]

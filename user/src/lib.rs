@@ -259,6 +259,10 @@ pub fn fstat(fd: usize) -> Result<FileStat, isize> {
         Ok(info)
     }
 }
+/// Includes the file's dirty MAP_SHARED pages in other address spaces.
+pub fn fsync(fd: usize) -> isize {
+    syscall(FSYNC, [fd, 0, 0])
+}
 pub fn close(fd: usize) -> isize {
     syscall(CLOSE, [fd, 0, 0])
 }

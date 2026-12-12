@@ -168,3 +168,8 @@ required-features = ["io-audit"]
 name = "map_shared"
 path = "src/bin/map_shared.rs"
 required-features = ["io-audit"]
+
+[[bin]]
+name = "map_sync"
+path = "src/bin/map_sync.rs"
+required-features = ["io-audit"]

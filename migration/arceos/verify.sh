@@ -38,3 +38,4 @@ run_case io io_audit.py
 run_case mmap-eager io_audit.py --case mmap --eager-fork
 run_case shared shared_audit.py
 run_case shared-eager shared_audit.py --eager-fork
+run_case sync shared_audit.py --sync

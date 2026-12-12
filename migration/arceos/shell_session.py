@@ -31,7 +31,7 @@ def session(command, log, commands, timeout=60):
     return exchange(command, log, [(b'mini-os> ', cmd.encode() + b'\n') for cmd in commands], timeout)
 
 
-def exchange(command, log, steps, timeout):
+def exchange(command, log, steps, timeout, *, before_send=None):
     """Send each byte payload once its preceding guest marker arrives."""
     result = bytearray()
     offset = 0
@@ -58,6 +58,8 @@ def exchange(command, log, steps, timeout):
                         if at < 0:
                             break
                         offset = at + len(marker)
+                        if before_send is not None:
+                            before_send()
                         child.stdin.write(payload)
                         sent += 1
             status = child.wait(timeout=max(0.1, deadline - time.monotonic()))

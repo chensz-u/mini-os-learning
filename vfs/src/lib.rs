@@ -488,6 +488,7 @@ static RECLAIMS: AtomicUsize = AtomicUsize::new(0);
 pub trait MappedPages: core::any::Any + Send + Sync {
     fn overlay(&self, offset: usize, bytes: &mut [u8]);
     fn update(&self, offset: usize, bytes: &[u8], old_size: usize);
+    fn writeback(&self) -> Result<(), isize>;
 }
 
 #[cfg(feature = "mapped-pages")]
@@ -819,6 +820,13 @@ impl FileMapping {
 }
 
 impl OpenFile {
+    /// fsync works on existing opens, including write-only descriptors. Pin
+    /// the cache briefly so the descriptor lock is released before writeback.
+    #[cfg(feature = "mapped-pages")]
+    pub fn mapped_pages(&self) -> Option<Arc<dyn MappedPages>> {
+        self.object.cache()
+    }
+
     pub fn stat(&self) -> Result<mini_abi::FileStat, isize> {
         Ok(mini_abi::FileStat {
             version: 1,
