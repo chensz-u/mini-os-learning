@@ -114,7 +114,7 @@ pub fn sbrk(increment: isize) -> isize {
         EINVAL
     }
 }
-/// Map private pages at a kernel-selected address. Offset is in bytes.
+/// Map private pages or shared file pages at a kernel-selected address. Offset is in bytes.
 /// Returns a page-aligned address or a negative errno.
 pub fn mmap(len: usize, prot: usize, flags: usize, fd: usize, offset: usize) -> isize {
     let result: isize;
@@ -124,6 +124,11 @@ pub fn mmap(len: usize, prot: usize, flags: usize, fd: usize, offset: usize) -> 
             in("a7") MMAP, options(nostack));
     }
     result
+}
+
+/// Write back shared file pages in this range and wait for storage sync.
+pub fn msync(address: usize, len: usize) -> isize {
+    syscall(MSYNC, [address, len, MS_SYNC])
 }
 
 /// One 0/1 residency byte per mapped page, sampled before writing the output.

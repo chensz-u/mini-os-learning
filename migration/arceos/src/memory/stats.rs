@@ -72,7 +72,11 @@ impl UserMemory {
     }
 
     pub(crate) fn committed_fork(&self, eager: bool) {
-        let data = if eager { self.frames.len() } else { 0 };
+        let data = if eager {
+            self.frames.iter().filter(|f| !f.page.shared_file()).count()
+        } else {
+            0
+        };
         let mut g = TOTALS.lock();
         g.last_fork = (data, self.owned_tables.0, data * 4096);
     }
@@ -102,7 +106,7 @@ impl UserMemory {
         let mut heap_pages = 0;
         for f in &self.frames {
             shared += usize::from(Arc::strong_count(&f.page) > 1);
-            if f.flags.contains(MappingFlags::WRITE) {
+            if !f.page.shared_file() && f.flags.contains(MappingFlags::WRITE) {
                 let actual = self.table.query(f.address.into()).expect("owned page").1;
                 cow += usize::from(!actual.contains(MappingFlags::WRITE));
             }

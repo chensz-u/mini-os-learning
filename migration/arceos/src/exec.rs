@@ -126,7 +126,7 @@ fn exec(pid: usize, frame: &mut TrapFrame, number: usize) -> Result<(), isize> {
     } else {
         exec_prepare(pid, frame.regs.a0, frame.regs.a1)?
     };
-    let (old_root, new_root) = process::commit_image(pid, prepared, frame);
+    let (old_root, new_root) = process::commit_image(pid, prepared, frame)?;
     println!(
         "MINIOS ARCEOS exec committed pid={pid} api={number} old_root={:#x} new_root={:#x} argc={} entry={:#x} sp={:#x}",
         old_root, new_root, frame.regs.a0, frame.sepc, frame.regs.sp

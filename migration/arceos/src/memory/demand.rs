@@ -1,4 +1,4 @@
-//! Populate heap and private mapped pages under the same COW commit rules.
+//! Populate heap and mapped pages, committing all leaves together.
 use super::*;
 
 impl UserMemory {
@@ -50,10 +50,17 @@ impl UserMemory {
                     first.into(),
                     frame.page.physical,
                     PageSize::Size4K,
-                    frame.effective_flags(),
+                    if write {
+                        frame.flags
+                    } else {
+                        frame.effective_flags()
+                    },
                 )
                 .expect("empty leaf in an existing user branch")
                 .flush();
+            if write {
+                frame.page.written();
+            }
             self.frames.push(frame);
             self.committed_write(0, 0, 1);
             return Ok(0);
@@ -72,12 +79,15 @@ impl UserMemory {
             let writable = write && va < end && va + 4096 > start;
             let actual = self.table.query(va.into()).expect("owned user leaf").1;
             let flags = if writable { frame.flags } else { actual };
-            let page = if writable && Arc::strong_count(&frame.page) > 1 {
+            let page = if writable
+                && !frame.page.shared_file()
+                && Arc::strong_count(&frame.page) > 1
+            {
                 let page = DataPage::allocate(Some(&frame.page))?;
                 copied += 1;
                 page
             } else {
-                if writable && !actual.contains(MappingFlags::WRITE) {
+                if writable && !frame.page.shared_file() && !actual.contains(MappingFlags::WRITE) {
                     reused += 1;
                 }
                 Arc::clone(&frame.page)
@@ -94,13 +104,25 @@ impl UserMemory {
         }
         for va in pages.filter(|&va| self.is_lazy(va)) {
             let frame = self.lazy_frame(va, write, &next.frames)?;
-            let flags = frame.effective_flags();
+            let flags = if write {
+                frame.flags
+            } else {
+                frame.effective_flags()
+            };
             next.map_frame(frame, flags)?;
         }
         let _guard = kernel_guard::NoPreemptIrqSave::new();
         if axhal::asm::read_user_page_table() == self.page_table_root() {
             unsafe {
                 axtask::replace_current_page_table(next.page_table_root());
+            }
+        }
+        // A failed candidate must never mark an existing shared page dirty.
+        if write {
+            for frame in &next.frames {
+                if (first..end).contains(&frame.address) {
+                    frame.page.written();
+                }
             }
         }
         next.regions = core::mem::take(&mut self.regions);

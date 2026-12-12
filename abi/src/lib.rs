@@ -36,6 +36,7 @@ pub const OPEN_TRUNCATE: usize = 1024;
 pub const OPEN_APPEND: usize = 2048;
 pub const SHUTDOWN: usize = 1000;
 pub const ENOSYS: isize = -38;
+pub const EACCES: isize = -13;
 pub const EFAULT: isize = -14;
 pub const EIO: isize = -5;
 pub const EBUSY: isize = -16;
@@ -60,7 +61,7 @@ pub const READDIR: usize = 1001;
 pub const TASKINFO: usize = 1002;
 pub const MEMINFO: usize = 1003;
 pub const BRK: usize = 214;
-/// ArceOS port, private data mappings. No fixed address or executable pages.
+/// ArceOS port, data mappings. No fixed address or executable pages.
 pub const MUNMAP: usize = 215;
 pub const MMAP: usize = 222;
 pub const MPROTECT: usize = 226;
@@ -69,6 +70,9 @@ pub const MADVISE: usize = 233;
 pub const MADV_DONTNEED: usize = 4;
 pub const PROT_READ: usize = 1;
 pub const PROT_WRITE: usize = 2;
+pub const MSYNC: usize = 227;
+pub const MS_SYNC: usize = 4;
+pub const MAP_SHARED: usize = 1;
 pub const MAP_PRIVATE: usize = 2;
 pub const MAP_ANONYMOUS: usize = 0x20;
 pub const VMSTAT: usize = 1005;
@@ -142,6 +146,7 @@ pub fn errno_name(error: isize) -> &'static str {
         ECHILD => "ECHILD",
         EAGAIN => "EAGAIN",
         ENOMEM => "ENOMEM",
+        EACCES => "EACCES",
         EFAULT => "EFAULT",
         EINVAL => "EINVAL",
         EMFILE => "EMFILE",

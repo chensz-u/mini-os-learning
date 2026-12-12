@@ -1,4 +1,4 @@
-//! Private mappings grow down below the stack guard. The heap grows up.
+//! Mappings grow down below the stack guard. The heap grows up.
 use super::*;
 use mini_abi::{EINVAL, ENOMEM};
 
@@ -7,6 +7,11 @@ pub(crate) enum Backing {
     Anonymous,
     #[cfg(feature = "disk-shell")]
     File(crate::storage::FileMapping),
+    #[cfg(feature = "disk-shell")]
+    Shared {
+        cache: Arc<shared::SharedFile>,
+        can_write: bool,
+    },
 }
 
 #[derive(Clone)]
@@ -18,6 +23,19 @@ pub(crate) struct Region {
     backing: Backing,
 }
 
+impl Backing {
+    #[cfg(feature = "disk-shell")]
+    pub(crate) fn shared(file: crate::storage::FileMapping, write: bool) -> Result<Self, isize> {
+        let can_write = file.writable();
+        if write && !can_write {
+            return Err(mini_abi::EACCES);
+        }
+        Ok(Self::Shared {
+            cache: shared::SharedFile::open(file)?,
+            can_write,
+        })
+    }
+}
 impl Region {
     fn contiguous(&self, next: &Self) -> bool {
         match (&self.backing, &next.backing) {
@@ -25,6 +43,21 @@ impl Region {
             #[cfg(feature = "disk-shell")]
             (Backing::File(left), Backing::File(right)) => {
                 left.same_file(right) && self.offset + (self.end - self.start) == next.offset
+            }
+            #[cfg(feature = "disk-shell")]
+            (
+                Backing::Shared {
+                    cache: left,
+                    can_write: l,
+                },
+                Backing::Shared {
+                    cache: right,
+                    can_write: r,
+                },
+            ) => {
+                l == r
+                    && Arc::ptr_eq(left, right)
+                    && self.offset + (self.end - self.start) == next.offset
             }
             #[cfg(feature = "disk-shell")]
             _ => false,
@@ -59,7 +92,7 @@ impl UserMemory {
         self.regions.get(i).filter(|r| r.start <= va)
     }
 
-    pub(crate) fn map_private(
+    pub(crate) fn map_region(
         &mut self,
         length: usize,
         writable: bool,
@@ -121,8 +154,45 @@ impl UserMemory {
         Ok(end)
     }
 
+    #[cfg(feature = "disk-shell")]
+    fn flush_range(&self, start: usize, end: usize) -> Result<(), isize> {
+        for r in self
+            .regions
+            .iter()
+            .filter(|r| r.start < end && start < r.end)
+        {
+            if let Backing::Shared { cache, .. } = &r.backing {
+                let offset = r.offset + (start.max(r.start) - r.start);
+                let limit = r.offset + (end.min(r.end) - r.start);
+                cache.flush(offset, limit)?;
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "disk-shell")]
+    pub(crate) fn flush_mappings(&self) -> Result<(), isize> {
+        self.flush_range(0, heap::LIMIT)
+    }
+
+    #[cfg(feature = "disk-shell")]
+    pub(crate) fn sync_mapped(&self, start: usize, length: usize) -> Result<(), isize> {
+        let end = self.mapped_end(start, length)?;
+        if self
+            .regions
+            .iter()
+            .any(|r| r.start < end && start < r.end && !matches!(r.backing, Backing::Shared { .. }))
+        {
+            return Err(EINVAL);
+        }
+        self.flush_range(start, end)?;
+        crate::disk::sync()
+    }
+
     pub(crate) fn discard(&mut self, start: usize, length: usize) -> Result<(), isize> {
         let end = self.mapped_end(start, length)?;
+        #[cfg(feature = "disk-shell")]
+        self.flush_range(start, end)?;
         self.remove_leaves(start, end);
         Ok(())
     }
@@ -145,7 +215,7 @@ impl UserMemory {
             .map_err(memory_error)
     }
 
-    /// Change private data permissions without making a shared page writable.
+    /// Respect file access rights, dirty tracking and private copy-on-write.
     pub(crate) fn protect(
         &mut self,
         start: usize,
@@ -153,6 +223,22 @@ impl UserMemory {
         writable: bool,
     ) -> Result<(), isize> {
         let end = self.mapped_end(start, length)?;
+        #[cfg(feature = "disk-shell")]
+        if writable
+            && self.regions.iter().any(|r| {
+                r.start < end
+                    && start < r.end
+                    && matches!(
+                        r.backing,
+                        Backing::Shared {
+                            can_write: false,
+                            ..
+                        }
+                    )
+            })
+        {
+            return Err(mini_abi::EACCES);
+        }
         let flags = data_flags(writable);
         let splits = [start, end]
             .into_iter()
@@ -192,7 +278,7 @@ impl UserMemory {
                 let hardware = frame.effective_flags();
                 self.table
                     .protect(frame.address.into(), hardware)
-                    .expect("resident private page")
+                    .expect("resident mapped page")
                     .1
                     .flush();
             }
@@ -210,6 +296,8 @@ impl UserMemory {
         {
             self.regions.try_reserve(1).map_err(|_| ENOMEM)?;
         }
+        #[cfg(feature = "disk-shell")]
+        self.flush_range(start, end)?;
         self.remove_leaves(start, end);
         for i in (0..self.regions.len()).rev() {
             let r = &mut self.regions[i];
@@ -256,6 +344,17 @@ impl UserMemory {
         resident: &[Frame],
     ) -> AxResult<Frame> {
         let region = self.region(address);
+        #[cfg(feature = "disk-shell")]
+        if let Some(r) = region {
+            if let Backing::Shared { cache, .. } = &r.backing {
+                return Ok(Frame {
+                    zero: false,
+                    page: cache.page(r.offset + (address - r.start))?,
+                    address,
+                    flags: r.flags,
+                });
+            }
+        }
         // Search only this address space (or the unpublished candidate). No
         // global pin survives the last unmap, exit, or failed page preparation.
         let zero = !write && region.is_some_and(|r| matches!(r.backing, Backing::Anonymous));
@@ -271,6 +370,8 @@ impl UserMemory {
         let flags = if let Some(r) = region {
             match &r.backing {
                 Backing::Anonymous => {}
+                #[cfg(feature = "disk-shell")]
+                Backing::Shared { .. } => unreachable!(),
                 #[cfg(feature = "disk-shell")]
                 Backing::File(file) => {
                     // This zeroed frame is private and not yet in any page table.
