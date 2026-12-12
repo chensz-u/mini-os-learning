@@ -22,6 +22,24 @@ class ShellSession(unittest.TestCase):
     def test_user_command(self):
         verify(TRANSCRIPT, COMMANDS)
 
+    def test_shared_memory_command_waits_for_its_writer(self):
+        commands = ['vmstat share', 'shutdown']
+        report = 'vmstat share initial=41 shared=42 private=41 second=7 resident=10/11 released=3'
+        writer = ('MINIOS ARCEOS process fork parent=12 child=18 mode=cow\n'
+                  'MINIOS ARCEOS process exit pid=18 status=42\n'
+                  'MINIOS ARCEOS process waited parent=12 child=18 status=42')
+        sample = TRANSCRIPT.replace('sum 19 23', commands[0]).replace('argc=3', 'argc=2')
+        log = sample.replace('sum=42', writer + '\n' + report)
+        verify(log, commands)
+        for bad in [sample.replace('sum=42', report), log.replace('parent=12', 'parent=9'),
+                    log.replace('pid=18', 'pid=19'), log.replace('status=42', 'status=1'),
+                    log.replace('child=18', 'child=12').replace('pid=18', 'pid=12'),
+                    log.replace('private=41', 'private=42'), log.replace('10/11', '11/11'),
+                    log.replace(writer + '\n' + report, report + '\n' + writer),
+                    log.replace(writer, writer + '\n' + writer)]:
+            with self.subTest(log=bad), self.assertRaises(AssertionError):
+                verify(bad, commands)
+
     def test_requires_fork_exec_exit_wait_for_the_same_child(self):
         for old, new in [
             ('fork parent=9', 'fork parent=7'), ('exec committed pid=12', 'exec committed pid=2'),

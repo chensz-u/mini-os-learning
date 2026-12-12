@@ -114,7 +114,9 @@ pub fn sbrk(increment: isize) -> isize {
         EINVAL
     }
 }
-/// Map private pages or shared file pages at a kernel-selected address. Offset is in bytes.
+/// Map private or shared pages at a kernel-selected address. Offset is in bytes.
+/// Anonymous mappings take fd = usize::MAX, offset = 0. With MAP_SHARED,
+/// fork shares even offsets neither process has touched yet.
 /// Returns a page-aligned address or a negative errno.
 pub fn mmap(len: usize, prot: usize, flags: usize, fd: usize, offset: usize) -> isize {
     let result: isize;
@@ -139,7 +141,8 @@ pub fn mincore(address: usize, len: usize, output: &mut [u8]) -> isize {
     syscall(MINCORE, [address, len, output.as_mut_ptr() as usize])
 }
 
-/// Discard private changes while keeping the virtual range and backing file.
+/// Remove resident translations and discard private changes. Shared anonymous
+/// bytes survive as long as that offset is mapped, even without resident PTEs.
 ///
 /// # Safety
 /// No live reference may depend on the contents of discarded pages.
@@ -147,7 +150,7 @@ pub unsafe fn madvise(address: usize, len: usize, advice: usize) -> isize {
     syscall(MADVISE, [address, len, advice])
 }
 
-/// Change private mapping permissions. Only readable data pages are supported.
+/// Change mapping permissions for this process. Only readable data pages are supported.
 ///
 /// # Safety
 /// Outstanding references must remain valid with the new permissions.

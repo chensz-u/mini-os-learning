@@ -80,6 +80,93 @@ fn report_map(path: Option<&str>) -> Result<i32, isize> {
     Ok(0)
 }
 
+// Each invocation owns its range until the callback has stopped using it.
+// The writer exits directly. Its inherited mappings are released by exit.
+fn anonymous<T>(
+    mode: usize,
+    size: usize,
+    use_pages: impl FnOnce(usize) -> Result<T, isize>,
+) -> Result<T, isize> {
+    let raw = mmap(
+        size,
+        PROT_READ | PROT_WRITE,
+        mode | MAP_ANONYMOUS,
+        usize::MAX,
+        0,
+    );
+    check(raw)?;
+    let result = use_pages(raw as usize);
+    let released = unsafe { munmap(raw as usize, size) };
+    let value = result?;
+    check(released)?;
+    Ok(value)
+}
+
+fn report_share() -> Result<i32, isize> {
+    let before = vmstat();
+    let initial = 41u8;
+    let (shared, private, second, cold, hot) = anonymous(MAP_SHARED, 2 * PAGE, |base| {
+        anonymous(MAP_PRIVATE, PAGE, |private| {
+            let first = base as *mut u8;
+            let next = (base + PAGE) as *mut u8;
+            let own = private as *mut u8;
+            // The parent and child take turns. The child alone touches the
+            // second page before waitpid. No Rust reference crosses fork.
+            unsafe {
+                first.write_volatile(initial);
+                own.write_volatile(initial);
+            }
+            let pid = fork();
+            check(pid)?;
+            if pid == 0 {
+                unsafe {
+                    if first.read_volatile() != initial
+                        || own.read_volatile() != initial
+                        || next.read_volatile() != 0
+                    {
+                        exit(1);
+                    }
+                    first.write_volatile(initial + 1);
+                    own.write_volatile(initial + 1);
+                    next.write_volatile(7);
+                    exit(own.read_volatile() as i32);
+                }
+            }
+            let mut status = 0;
+            let collected = waitpid(pid as usize, &mut status);
+            check(collected)?;
+            if collected != pid || status != 42 {
+                return Err(EIO);
+            }
+            let mut cold = [0; 2];
+            let mut hot = [0; 2];
+            check(mincore(base, 2 * PAGE, &mut cold))?;
+            let values = unsafe {
+                (
+                    first.read_volatile(),
+                    own.read_volatile(),
+                    next.read_volatile(),
+                )
+            };
+            check(mincore(base, 2 * PAGE, &mut hot))?;
+            Ok((values.0, values.1, values.2, cold, hot))
+        })
+    })?;
+    let after = vmstat();
+    if (shared, private, second) != (42, 41, 7)
+        || (cold, hot) != ([1, 0], [1, 1])
+        || after.resident_pages != before.resident_pages
+        || after.heap_limit != before.heap_limit
+    {
+        return Err(EIO);
+    }
+    println!(
+        "vmstat share initial={} shared={} private={} second={} resident={}{}/{}{} released=3",
+        initial, shared, private, second, cold[0], cold[1], hot[0], hot[1]
+    );
+    Ok(0)
+}
+
 fn check(result: isize) -> Result<(), isize> {
     if result < 0 {
         Err(result)
@@ -91,16 +178,24 @@ fn check(result: isize) -> Result<(), isize> {
 #[no_mangle]
 pub extern "C" fn main(argc: usize, argv: usize) -> i32 {
     if argc > 1 {
-        let op = unsafe { arg(1, argc, argv) };
+        let op = unsafe { arg(1, argc, argv) }.unwrap_or("");
         let name = unsafe { arg(2, argc, argv) };
-        if op != Some("map") || argc > 3 || (argc == 3 && name.is_none()) {
-            println_to(2, format_args!("usage: vmstat [map [FILE]]"));
-            return 2;
-        }
-        return match report_map(name) {
+        let result = match (op, argc) {
+            ("map", 2) => report_map(None),
+            ("map", 3) if name.is_some() => report_map(name),
+            ("share", 2) => report_share(),
+            _ => {
+                println_to(2, format_args!("usage: vmstat [map [FILE] | share]"));
+                return 2;
+            }
+        };
+        return match result {
             Ok(code) => code,
             Err(err) => {
-                println_to(2, format_args!("vmstat map: {} ({})", err, errno_name(err)));
+                println_to(
+                    2,
+                    format_args!("vmstat {}: {} ({})", op, err, errno_name(err)),
+                );
                 1
             }
         };

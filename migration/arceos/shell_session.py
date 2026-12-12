@@ -72,7 +72,11 @@ def exchange(command, log, steps, timeout, *, before_send=None):
     return bytes(result).decode('utf-8', errors='replace').replace('\r', '')
 
 
+SHARE_REPORT = 'vmstat share initial=41 shared=42 private=41 second=7 resident=10/11 released=3'
+
+
 PROGRAMS = {
+    'vmstat share': (SHARE_REPORT, [0]),
     'sum 19 23': ('sum=42', [0]),
     'sum -5 8 | upper': ('SUM=3', [0, 0]),
     'sum 19 23 | upper | wc': ('bytes=7 lines=1', [0, 0, 0]),
@@ -127,6 +131,18 @@ def verify(text, commands, programs=PROGRAMS, *, sync_error=None, exec_errors=No
                         raise AssertionError(f'{cmd}: missing exec for child {pid}')
                     exec_record = executed[0]
                 events = [fork, exec_record, finished, waited, f'[shell] stage={stage} child={pid} exit={status}']
+                if cmd == 'vmstat share':
+                    writers = re.findall(rf'^MINIOS ARCEOS process fork parent={pid} child=([1-9]\d*) mode=cow$', tail, re.M)
+                    if len(writers) != 1 or writers[0] in seen:
+                        raise AssertionError('vmstat share: expected one new writer')
+                    writer = writers[0]
+                    seen.add(writer)
+                    events[2:2] = [
+                        f'MINIOS ARCEOS process fork parent={pid} child={writer} mode=cow',
+                        f'MINIOS ARCEOS process exit pid={writer} status=42',
+                        f'MINIOS ARCEOS process waited parent={pid} child={writer} status=42',
+                        SHARE_REPORT,
+                    ]
                 lines = tail.splitlines()
                 if any(lines.count(event) != 1 for event in events):
                     raise AssertionError(f'{cmd}: incomplete lifecycle for {pid}')
