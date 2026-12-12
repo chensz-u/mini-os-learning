@@ -236,6 +236,7 @@ pub fn check() {
     let _guard = kernel_guard::NoPreemptIrqSave::new();
     let stable = resources();
     physical_pressure(stable);
+    crate::memory::mapping_audit::check(stable);
     for (kind, count) in [(1, 1), (2, 2)] {
         for nth in 1..=count {
             let (mut parent, _) = setup(false);

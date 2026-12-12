@@ -88,11 +88,10 @@ pub fn read(pid: usize, address: usize, size: usize) -> isize {
 
 pub fn write(pid: usize, address: usize, size: usize) -> isize {
     if let Err(errno) = process::with_memory(pid, |space| {
-        if space.can_access(address, size, MappingFlags::USER | MappingFlags::READ) {
-            Ok(())
-        } else {
-            Err(mini_abi::EFAULT)
-        }
+        // A later lazy file page can fail. Resolve it before emitting the first chunk.
+        space
+            .prepare_read(address, size)
+            .map_err(process::memory_error)
     }) {
         return errno;
     }

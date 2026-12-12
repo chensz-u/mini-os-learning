@@ -180,6 +180,7 @@ fn page_fault(address: VirtAddr, access: PageFaultFlags, from_user: bool) -> boo
         Ok(true) => return true,
         Ok(false) => -11,
         Err(axerrno::AxError::NoMemory) => -12,
+        Err(axerrno::AxError::Io | axerrno::AxError::UnexpectedEof) => -7,
         Err(_) => -11,
     };
     user.completion.faults.fetch_add(1, Ordering::Relaxed);

@@ -7,10 +7,24 @@ use axhal::{
 use memory_addr::{PhysAddr, VirtAddr};
 use std::{sync::Arc, vec::Vec};
 
+mod demand;
 mod heap;
+#[cfg(feature = "allocation-audit")]
+pub(crate) mod mapping_audit;
+mod regions;
+pub(crate) use regions::Backing;
 mod stats;
 pub use stats::live_frames;
-const HEAP_FLAGS: MappingFlags = MappingFlags::USER
+pub(crate) fn memory_error(error: axerrno::AxError) -> isize {
+    match error {
+        axerrno::AxError::NoMemory => mini_abi::ENOMEM,
+        axerrno::AxError::Io | axerrno::AxError::UnexpectedEof => mini_abi::EIO,
+        _ => mini_abi::EFAULT,
+    }
+}
+
+const PAGE: usize = 4096;
+const USER_RW: MappingFlags = MappingFlags::USER
     .union(MappingFlags::READ)
     .union(MappingFlags::WRITE);
 struct DataPage {
@@ -41,11 +55,23 @@ impl DataPage {
     }
 }
 struct Frame {
+    // Eligible to back another anonymous read. Never writable in hardware.
+    zero: bool,
     page: Arc<DataPage>,
     address: usize,
     // Logical permissions survive temporary COW write protection.
     flags: MappingFlags,
 }
+impl Frame {
+    fn effective_flags(&self) -> MappingFlags {
+        if self.zero || Arc::strong_count(&self.page) > 1 {
+            self.flags - MappingFlags::WRITE
+        } else {
+            self.flags
+        }
+    }
+}
+
 impl Drop for DataPage {
     fn drop(&mut self) {
         axalloc::global_allocator().dealloc_pages(phys_to_virt(self.physical).as_usize(), 1);
@@ -60,6 +86,7 @@ pub struct UserMemory {
     cow_copies: usize,
     lazy_allocations: usize,
     frames: Vec<Frame>,
+    regions: Vec<regions::Region>,
     // One bit for each private 2 MiB Sv39 branch below USER_END.
     leaf_tables: u8,
     heap_base: usize,
@@ -81,6 +108,7 @@ impl UserMemory {
             cow_copies: 0,
             lazy_allocations: 0,
             frames,
+            regions: Vec::new(),
             leaf_tables: 0,
             heap_base: 0,
             program_break: 0,
@@ -100,6 +128,7 @@ impl UserMemory {
         for address in (start..start + size).step_by(4096) {
             self.map_frame(
                 Frame {
+                    zero: false,
                     page: DataPage::allocate(None)?,
                     address,
                     flags,
@@ -154,7 +183,12 @@ impl UserMemory {
         }
         (start & !4095..end).step_by(4096).all(|address| {
             if self.heap_base != 0 && address >= self.heap_base && address < heap::LIMIT {
-                end.min(address + 4096) <= self.program_break && HEAP_FLAGS.contains(flags)
+                if address < self.program_break {
+                    end.min(address + 4096) <= self.program_break && USER_RW.contains(flags)
+                } else {
+                    self.region_flags(address)
+                        .is_some_and(|rights| rights.contains(flags))
+                }
             } else {
                 self.frames
                     .iter()
@@ -172,7 +206,7 @@ impl UserMemory {
         while done < size {
             let address = start.as_usize() + done;
             let count = (4096 - (address & 4095)).min(size - done);
-            if !write && self.is_lazy(address) {
+            if !write && address < self.program_break && self.is_lazy(address) {
                 unsafe { core::ptr::write_bytes(bytes.add(done), 0, count) };
                 done += count;
                 continue;
@@ -206,6 +240,7 @@ impl UserMemory {
             .ok_or(AxError::BadAddress)?;
         for frame in &self.frames {
             if frame.address < end && frame.address + 4096 > start.as_usize() {
+                assert!(!frame.zero, "initializing a zero alias");
                 assert_eq!(
                     Arc::strong_count(&frame.page),
                     1,
@@ -216,14 +251,25 @@ impl UserMemory {
         self.copy(start, bytes.as_ptr() as *mut u8, bytes.len(), true)
     }
 
-    pub fn try_clone_eager(&self) -> AxResult<Self> {
+    fn child_layout(&self) -> AxResult<Self> {
         let mut child = Self::new(self.frames.len())?;
         child.heap_base = self.heap_base;
         child.program_break = self.program_break;
+        child
+            .regions
+            .try_reserve_exact(self.regions.len())
+            .map_err(|_| AxError::NoMemory)?;
+        child.regions.extend_from_slice(&self.regions);
+        Ok(child)
+    }
+
+    pub fn try_clone_eager(&self) -> AxResult<Self> {
+        let mut child = self.child_layout()?;
         for frame in &self.frames {
             // Clone the backing frame, including a resident partial heap page.
             child.map_frame(
                 Frame {
+                    zero: false,
                     page: DataPage::allocate(Some(&frame.page))?,
                     address: frame.address,
                     flags: frame.flags,
@@ -238,12 +284,11 @@ impl UserMemory {
     /// Prepare an unpublished child. The caller commits parent protection only
     /// after all other fallible child-task preparation has succeeded.
     pub fn try_clone(&self) -> AxResult<Self> {
-        let mut child = Self::new(self.frames.len())?;
-        child.heap_base = self.heap_base;
-        child.program_break = self.program_break;
+        let mut child = self.child_layout()?;
         for frame in &self.frames {
             child.map_frame(
                 Frame {
+                    zero: frame.zero,
                     page: Arc::clone(&frame.page),
                     address: frame.address,
                     flags: frame.flags,
@@ -315,7 +360,9 @@ impl UserMemory {
                 .flush();
             frame.page = page;
         }
-        for frame in self.frames.iter().filter(|f| affected(f)) {
+        for frame in self.frames.iter_mut().filter(|f| affected(f)) {
+            // A unique final alias may be reused, but can no longer supply zeroes.
+            frame.zero = false;
             self.table
                 .protect(frame.address.into(), frame.flags)
                 .expect("owned page must be mapped")
@@ -333,6 +380,7 @@ impl UserMemory {
 
     pub fn cow_fault(&mut self, address: usize, access: MappingFlags) -> AxResult<bool> {
         if self.is_lazy(address)
+            && self.can_access(address, 1, access)
             && (access == (MappingFlags::USER | MappingFlags::READ)
                 || access == (MappingFlags::USER | MappingFlags::WRITE))
         {

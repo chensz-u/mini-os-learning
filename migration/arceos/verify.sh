@@ -35,3 +35,4 @@ run_case journal journal_shell.py --check
     "$archive/journal/journal-result.json" | tee "$archive/journal/lab20.txt"
 run_case upgrade disk_upgrade.py
 run_case io io_audit.py
+run_case mmap-eager io_audit.py --case mmap --eager-fork

@@ -7,19 +7,22 @@ import subprocess
 import tempfile
 
 from disk_shell import ROOT, build, digest, disk_directory, fresh_image, qemu
+from disk_device import inject, unique_sector
 from io_acceptance import verify
 from shell_session import exchange
 from tty_acceptance import BURST, verify_tty
 
 CASES = {'fd': ('fd_lifecycle', ('fd_exec_check',)),
          'pipe': ('pipe_lifecycle', ('pipe_exec_check', 'fault')),
+         'mmap': ('map_lifecycle', ('exec_child',)),
          'tty': ('console_wait', ())}
 
 
-def main(cases):
+def main(cases, eager=False):
     out = ROOT / 'build/arceos'
     out.mkdir(parents=True, exist_ok=True)
-    target, packer = build('disk-io-audit', out / 'io-audit-build.log')
+    features = 'disk-io-audit,eager-fork' if eager else 'disk-io-audit'
+    target, packer = build(features, out / 'io-audit-build.log')
     binary = out / 'arceos_riscv64-qemu-virt.bin'
     for name in cases:
         initial, apps = CASES[name]
@@ -28,12 +31,18 @@ def main(cases):
         serial = out / f'io-audit-{name}.log'
         result = out / f'io-audit-{name}-result.json'
         record = dict(elf_sha256=digest(binary.with_suffix('.elf')), binary_sha256=digest(binary),
-                      initial=initial, initial_sha256=digest(target / 'apps/riscv64gc-unknown-none-elf/release' / initial),
+                      features=features, initial=initial, initial_sha256=digest(target / 'apps/riscv64gc-unknown-none-elf/release' / initial),
                       started_utc=datetime.datetime.now(datetime.timezone.utc).isoformat(), status='failed')
         try:
-            fresh_image(packer, target, image, apps, initial)
+            record['apps'] = fresh_image(packer, target, image, apps, initial)
             command = qemu(binary, image)
             record.update(command=command, before_sha256=digest(image))
+            if name == 'mmap':
+                app = target / 'apps/riscv64gc-unknown-none-elf/release/exec_child'
+                sector = unique_sector(image.read_bytes(), app.read_bytes()[:4096])
+                config = directory / 'map.conf'
+                record['sector'] = sector
+                record['rule'] = inject(command, config, 'read_aio', sector, once=True)
             with serial.open('wb') as log:
                 if name == 'tty':
                     exchange(command, log, [(b' send=A', b'A'), (b' send=B', b'B'),
@@ -46,9 +55,15 @@ def main(cases):
             text = serial.read_text(errors='replace')
             if status:
                 raise AssertionError(f'{name}: QEMU exited {status}; see {serial}')
-            record['verified'] = verify_tty(text) if name == 'tty' else verify(name, text)
+            if name == 'mmap':
+                from mmap_acceptance import verify_mmap
+                record['verified'] = verify_mmap(text, sector, 'eager' if eager else 'cow')
+            else:
+                record['verified'] = verify_tty(text) if name == 'tty' else verify(name, text)
             record['fs_check'] = subprocess.check_output([packer, image, '--check'], text=True).strip()
             record['after_sha256'] = digest(image)
+            if name == 'mmap':
+                config.unlink()
             image.unlink()
             directory.rmdir()
             record['status'] = 'passed'
@@ -63,5 +78,8 @@ def main(cases):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--case', choices=CASES)
+    parser.add_argument('--eager-fork', action='store_true', help='exercise mmap with private copies at fork')
     args = parser.parse_args()
-    main([args.case] if args.case else CASES)
+    if args.eager_fork and args.case != 'mmap':
+        parser.error('--eager-fork requires --case mmap')
+    main([args.case] if args.case else CASES, args.eager_fork)

@@ -29,6 +29,11 @@ PROGRAMS = {
     'cat note | upper | wc': ('bytes=7 lines=1', [0, 0, 0]),
     'ls': ('note 7', [0]),
     'cat note': ('sum=42', [0]),
+    'cat --map note | wc': ('bytes=7 lines=1', [0, 0]),
+    'cat --map note.txt | wc': ('bytes=0 lines=0', [0, 0]),
+    'cat --map hello | wc': (None, [0, 0]),
+    'vmstat map note': ('vmstat map source=file first=115 private=140 reload=115 resident=0/1/0/1 released=1', [0]),
+    'vmstat map note.txt': ('vmstat map: empty file', [1]),
     'rm note': ('rm: removed note', [0]),
     'rmdir lesson': ('rmdir: removed lesson', [0]),
     'ls /lesson': ('ls: /lesson: -2 (ENOENT)', [1]),
@@ -49,10 +54,11 @@ PROGRAMS = {
     'sum 1 2': ('sum=3', [0]),
 }
 BOOTS = (
-    ['df', 'mkdir lesson', 'cd lesson', 'pwd', 'sum 19 23 > note',
-     'cat note | upper | wc', 'ls', 'df', 'shutdown'],
+    ['df', 'mkdir lesson', 'cd lesson', 'pwd', 'sum 19 23 > note', 'vmstat map note',
+     'cat --map note | wc', 'cat note | upper | wc', 'ls', 'df', 'shutdown'],
     ['cd lesson', 'pwd', 'cat note', 'ls', 'df', 'rm note', 'cd /', 'rmdir lesson', 'df', 'shutdown'],
-    ['ls /lesson', 'df', 'ls /', 'ps', 'free', 'badsys', 'fscheck', 'capacity', 'lifecycle',
+    ['ls /lesson', 'df', 'ls /', 'vmstat map note.txt', 'cat --map note.txt | wc',
+     'cat --map hello | wc', 'ps', 'free', 'badsys', 'fscheck', 'capacity', 'lifecycle',
      'hello', 'exec_child', 'isolate_a', 'isolate_b', 'peer', 'fault', 'breakpoint', 'sum 1 2', 'shutdown'],
 )
 
@@ -65,6 +71,10 @@ def ordinary_command(cmd, section, root, seeded):
         expected['note.txt'] = 0
         if len(entries) != len(expected) or {name: int(size) for name, size in entries} != expected:
             raise ValueError('root directory does not match the seeded app catalog')
+    elif cmd == 'cat --map hello | wc':
+        matched = re.findall(r'^bytes=(\d+) lines=(\d+)$', section, re.M)
+        if len(matched) != 1 or int(matched[0][0]) != seeded['hello']['size']:
+            raise ValueError('mapped ELF output differs from the packed file length')
     elif cmd == 'ps':
         pid = re.search(r'^\[shell\] stage=0 child=(\d+) exit=0$', section, re.M)[1]
         rows = re.findall(r'^(\d+) (\d+) (ready|running|waiting|zombie) (\S+)$', section, re.M)

@@ -1,0 +1,315 @@
+//! Private mappings grow down below the stack guard. The heap grows up.
+use super::*;
+use mini_abi::{EINVAL, ENOMEM};
+
+#[derive(Clone)]
+pub(crate) enum Backing {
+    Anonymous,
+    #[cfg(feature = "disk-shell")]
+    File(crate::storage::FileMapping),
+}
+
+#[derive(Clone)]
+pub(crate) struct Region {
+    start: usize,
+    end: usize,
+    flags: MappingFlags,
+    offset: usize,
+    backing: Backing,
+}
+
+impl Region {
+    fn contiguous(&self, next: &Self) -> bool {
+        match (&self.backing, &next.backing) {
+            (Backing::Anonymous, Backing::Anonymous) => true,
+            #[cfg(feature = "disk-shell")]
+            (Backing::File(left), Backing::File(right)) => {
+                left.same_file(right) && self.offset + (self.end - self.start) == next.offset
+            }
+            #[cfg(feature = "disk-shell")]
+            _ => false,
+        }
+    }
+
+    fn trim_left(&mut self, start: usize) {
+        self.offset += start - self.start;
+        self.start = start;
+    }
+}
+
+fn data_flags(writable: bool) -> MappingFlags {
+    if writable {
+        USER_RW
+    } else {
+        USER_RW - MappingFlags::WRITE
+    }
+}
+
+impl UserMemory {
+    pub(super) fn heap_limit(&self) -> usize {
+        self.regions.first().map_or(heap::LIMIT, |area| area.start)
+    }
+
+    pub(super) fn region_flags(&self, va: usize) -> Option<MappingFlags> {
+        self.region(va).map(|r| r.flags)
+    }
+
+    fn region(&self, va: usize) -> Option<&Region> {
+        let i = self.regions.partition_point(|r| r.end <= va);
+        self.regions.get(i).filter(|r| r.start <= va)
+    }
+
+    pub(crate) fn map_private(
+        &mut self,
+        length: usize,
+        writable: bool,
+        backing: Backing,
+        offset: usize,
+    ) -> Result<usize, isize> {
+        let size = round_length(length)?;
+        if offset % PAGE != 0 || offset.checked_add(size).is_none() || self.heap_base == 0 {
+            return Err(EINVAL);
+        }
+        // Highest fitting hole. A partially used heap page belongs to brk.
+        let mut top = heap::LIMIT;
+        let mut index = self.regions.len();
+        for r in self.regions.iter().rev() {
+            if top - r.end >= size {
+                break;
+            }
+            top = r.start;
+            index -= 1;
+        }
+        let start = top
+            .checked_sub(size)
+            .filter(|&a| a >= self.program_break)
+            .ok_or(ENOMEM)?;
+        let flags = data_flags(writable);
+        self.regions.try_reserve(1).map_err(|_| ENOMEM)?;
+        self.regions.insert(
+            index,
+            Region {
+                start,
+                end: top,
+                flags,
+                offset,
+                backing,
+            },
+        );
+        Ok(start)
+    }
+
+    fn range_end(&self, start: usize, length: usize) -> Result<usize, isize> {
+        let end = start.checked_add(round_length(length)?).ok_or(EINVAL)?;
+        if start % PAGE != 0
+            || start < self.program_break
+            || end > heap::LIMIT
+            || self.heap_base == 0
+        {
+            return Err(EINVAL);
+        }
+        Ok(end)
+    }
+
+    /// Validate the complete interval before changing any PTE or output.
+    fn mapped_end(&self, start: usize, length: usize) -> Result<usize, isize> {
+        let end = self.range_end(start, length)?;
+        let mut cursor = start;
+        while cursor < end {
+            cursor = self.region(cursor).ok_or(ENOMEM)?.end;
+        }
+        Ok(end)
+    }
+
+    pub(crate) fn discard(&mut self, start: usize, length: usize) -> Result<(), isize> {
+        let end = self.mapped_end(start, length)?;
+        self.remove_leaves(start, end);
+        Ok(())
+    }
+
+    pub(crate) fn mincore(
+        &mut self,
+        start: usize,
+        length: usize,
+        dest: usize,
+    ) -> Result<(), isize> {
+        let end = self.mapped_end(start, length)?;
+        let count = (end - start) / PAGE;
+        // Bounded by the 8 MiB user layout. The output itself can fault in pages,
+        // so snapshot every leaf before starting the transactional copyout.
+        let mut snapshot = [0u8; crate::userspace::USER_END / PAGE];
+        for (out, va) in snapshot.iter_mut().zip((start..end).step_by(PAGE)) {
+            *out = u8::from(self.table.query(va.into()).is_ok());
+        }
+        self.write_user(dest.into(), &snapshot[..count])
+            .map_err(memory_error)
+    }
+
+    /// Change private data permissions without making a shared page writable.
+    pub(crate) fn protect(
+        &mut self,
+        start: usize,
+        length: usize,
+        writable: bool,
+    ) -> Result<(), isize> {
+        let end = self.mapped_end(start, length)?;
+        let flags = data_flags(writable);
+        let splits = [start, end]
+            .into_iter()
+            .filter(|&boundary| {
+                self.region(boundary)
+                    .is_some_and(|r| r.start < boundary && r.flags != flags)
+            })
+            .count();
+        self.regions.try_reserve(splits).map_err(|_| ENOMEM)?;
+        for boundary in [start, end] {
+            let i = self.regions.partition_point(|r| r.end <= boundary);
+            if let Some(r) = self.regions.get_mut(i) {
+                if r.start < boundary && r.flags != flags {
+                    let mut right = r.clone();
+                    right.trim_left(boundary);
+                    r.end = boundary;
+                    self.regions.insert(i + 1, right);
+                }
+            }
+        }
+        for r in &mut self.regions {
+            if r.start >= start && r.end <= end {
+                r.flags = flags;
+            }
+        }
+        self.regions.dedup_by(|right, left| {
+            if left.end == right.start && left.flags == right.flags && left.contiguous(right) {
+                left.end = right.end;
+                true
+            } else {
+                false
+            }
+        });
+        for frame in &mut self.frames {
+            if (start..end).contains(&frame.address) {
+                frame.flags = flags;
+                let hardware = frame.effective_flags();
+                self.table
+                    .protect(frame.address.into(), hardware)
+                    .expect("resident private page")
+                    .1
+                    .flush();
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn unmap(&mut self, start: usize, length: usize) -> Result<(), isize> {
+        let end = self.range_end(start, length)?;
+        // At most one region can straddle both ends. Reserve before touching
+        // leaves or file pins, so a failed split preserves the old mapping.
+        if self
+            .region(start)
+            .is_some_and(|r| r.start < start && end < r.end)
+        {
+            self.regions.try_reserve(1).map_err(|_| ENOMEM)?;
+        }
+        self.remove_leaves(start, end);
+        for i in (0..self.regions.len()).rev() {
+            let r = &mut self.regions[i];
+            if r.end <= start {
+                break;
+            }
+            if end <= r.start {
+                continue;
+            }
+            if r.start < start && end < r.end {
+                let mut right = r.clone();
+                right.trim_left(end);
+                r.end = start;
+                self.regions.insert(i + 1, right);
+            } else if r.start < start {
+                r.end = start;
+            } else if end < r.end {
+                r.trim_left(end);
+            } else {
+                self.regions.remove(i);
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn remove_leaves(&mut self, start: usize, end: usize) {
+        self.frames.retain(|frame| {
+            if !(start..end).contains(&frame.address) {
+                return true;
+            }
+            self.table
+                .unmap(frame.address.into())
+                .expect("owned user leaf")
+                .2
+                .flush();
+            false
+        });
+    }
+
+    pub(super) fn lazy_frame(
+        &self,
+        address: usize,
+        write: bool,
+        resident: &[Frame],
+    ) -> AxResult<Frame> {
+        let region = self.region(address);
+        // Search only this address space (or the unpublished candidate). No
+        // global pin survives the last unmap, exit, or failed page preparation.
+        let zero = !write && region.is_some_and(|r| matches!(r.backing, Backing::Anonymous));
+        let shared = if zero {
+            resident.iter().find(|f| f.zero)
+        } else {
+            None
+        };
+        let page = match shared {
+            Some(other) => Arc::clone(&other.page),
+            None => DataPage::allocate(None)?,
+        };
+        let flags = if let Some(r) = region {
+            match &r.backing {
+                Backing::Anonymous => {}
+                #[cfg(feature = "disk-shell")]
+                Backing::File(file) => {
+                    // This zeroed frame is private and not yet in any page table.
+                    let bytes = unsafe {
+                        core::slice::from_raw_parts_mut(
+                            phys_to_virt(page.physical).as_mut_ptr(),
+                            PAGE,
+                        )
+                    };
+                    let offset = r.offset + (address - r.start);
+                    let n = file.read_at(offset, bytes).map_err(|_| AxError::Io)?;
+                    if n == 0 {
+                        return Err(AxError::UnexpectedEof);
+                    }
+                }
+            }
+            r.flags
+        } else {
+            debug_assert!((self.heap_base..self.program_break).contains(&address));
+            USER_RW
+        };
+        Ok(Frame {
+            zero,
+            page,
+            address,
+            flags,
+        })
+    }
+
+    // Zombie page tables must survive the task switch. File pins need not.
+    pub(crate) fn take_mappings(&mut self) -> Vec<Region> {
+        core::mem::take(&mut self.regions)
+    }
+}
+
+fn round_length(length: usize) -> Result<usize, isize> {
+    length
+        .checked_add(PAGE - 1)
+        .map(|n| n & !(PAGE - 1))
+        .filter(|&n| n != 0)
+        .ok_or(EINVAL)
+}

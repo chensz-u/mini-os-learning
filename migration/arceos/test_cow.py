@@ -89,6 +89,12 @@ def cow_rows(audit=False, mode='cow'):
         rows.append(f'MINIOS ARCEOS cow measure data_pages={pages} complete pages=100 heap=2000')
     if audit:
         rows.append('MINIOS ARCEOS heap pressure held_pages=98 free_before=4 free_after=4 error=-12 retry=abcdef pages=100 heap=2000')
+        for op in ('map', 'fork', 'protect', 'unmap'):
+            rows.append(f'MINIOS ARCEOS mmap rollback op={op} kind=2 nth=1 triggered=true error=-12 unchanged=true retry=ok pages=100 heap=2000')
+        for kind, count in ((1, 6), (2, 3)):
+            rows.append(f'MINIOS ARCEOS mmap profile kind={kind} attempts={count}')
+            for nth in range(1, count+1):
+                rows.append(f'MINIOS ARCEOS mmap rollback op=cross kind={kind} nth={nth} triggered=true error=-12 root=same refs=same retry=mapped parent=old pages=100 heap=2000')
         for kind,nth in ((1,1),(2,1),(2,2)):
             rows.append(f'MINIOS ARCEOS heap neighbor kind={kind} nth={nth} triggered=true error=-12 root=same retry=x pages=100 heap=2000')
         for shape in ('lazy-lazy','shared-lazy'):
@@ -113,6 +119,15 @@ def cow_rows(audit=False, mode='cow'):
 
 
 class CowEvidence(unittest.TestCase):
+    def test_mapping_rollback_requires_real_failure_and_retry(self):
+        rows = cow_rows(True)
+        for key in ('op=unmap', 'op=protect', 'op=cross kind=1 nth=6', 'op=cross kind=2 nth=3'):
+            i = next(i for i,row in enumerate(rows) if key in row)
+            for change in ([], [rows[i].replace('triggered=true', 'triggered=false')],
+                           [rows[i].replace('retry=', 'missing=')], [rows[i].replace('heap=2000', 'heap=2001')]):
+                with self.subTest(key=key), self.assertRaises(AssertionError):
+                    verify_cow(rows[:i] + change + rows[i+1:], True)
+
     def test_heap_failed_transaction_evidence(self):
         rows = cow_rows(True)
         at = next(i for i,row in enumerate(rows) if 'range=shared-lazy kind=1 nth=7 ' in row)

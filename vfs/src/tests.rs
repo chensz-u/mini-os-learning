@@ -114,6 +114,31 @@ fn failed_sector_never_reaches_copyout_or_advances_the_cursor() {
     }
 }
 
+#[test]
+fn mapped_sector_error_keeps_pin_and_allows_a_clean_reread() {
+    let _serial = TEST_LOCK.lock();
+    let disk: Arc<dyn BlockDevice> = Arc::new(MemoryDisk(Mutex::new(vec![0; BLOCKS * BLOCK_SZ])));
+    let fs = EasyFileSystem::create(disk.clone(), BLOCKS as u32, 1);
+    let file = EasyFileSystem::root_inode(&fs)
+        .create_checked("pages")
+        .unwrap();
+    let data = [0x4a; 4096];
+    file.try_write_at(0, &data).unwrap();
+    try_sync().unwrap();
+    let fault = Arc::new(ReadFault {
+        disk,
+        after: Mutex::new(None),
+    });
+    try_mount(fault.clone()).unwrap();
+    let pin = open("pages", 0).unwrap().mapping().unwrap();
+    let mut scratch = [0; 4096];
+    *fault.after.lock() = Some(1);
+    assert_eq!(pin.read_at(0, &mut scratch), Err(mini_abi::EIO));
+    assert_eq!(*fault.after.lock(), None);
+    assert_eq!(pin.read_at(0, &mut scratch), Ok(4096));
+    assert_eq!(scratch, data);
+}
+
 struct WriteFault {
     disk: Arc<dyn BlockDevice>,
     failed: AtomicBool,
@@ -259,6 +284,49 @@ fn read_only_mount_rejects_mutations_before_cache_or_handle_changes() {
     assert_eq!(statfs(0).unwrap(), before);
     assert!(try_mount(disk).is_ok());
     assert_eq!(open("note", 1 | APPEND).unwrap().write(b"d"), Ok(1));
+}
+
+#[test]
+fn mapped_reads_pin_the_inode_without_owning_a_cursor() {
+    let _serial = TEST_LOCK.lock();
+    let disk = Arc::new(MemoryDisk(Mutex::new(vec![0; BLOCKS * BLOCK_SZ])));
+    let fs = EasyFileSystem::create(disk, BLOCKS as u32, 1);
+    *ROOT.lock() = Some(Arc::new(EasyFileSystem::root_inode(&fs)));
+    // The directory retains its first block for slot reuse after detach.
+    drop(open("seed", CREATE | 1).unwrap());
+    let before = statfs(0).unwrap();
+    let mut writer = open("source", CREATE | 1).unwrap();
+    assert!(matches!(writer.mapping(), Err(mini_abi::EBADF)));
+    writer.write(b"abcxyz").unwrap();
+    drop(writer);
+    let mut reader = open("source", 0).unwrap();
+    let mut first = [0; 1];
+    reader.read(&mut first).unwrap();
+    let mapping = reader.mapping().unwrap();
+    let child = mapping.clone();
+    let mut bytes = [0; 3];
+    assert_eq!(mapping.read_at(3, &mut bytes), Ok(3));
+    assert_eq!(&bytes, b"xyz");
+    assert_eq!(reader.offset, 1);
+    assert_eq!(statfs(1).unwrap().open_descriptions, 1);
+    assert_eq!(
+        mapping.read_at(usize::MAX, &mut bytes),
+        Err(mini_abi::EINVAL)
+    );
+    drop(reader);
+    unlink("source").unwrap();
+    let pinned = statfs(0).unwrap();
+    assert_eq!(pinned.open_descriptions, 0);
+    assert_eq!(pinned.unlinked_files, 1);
+    assert_eq!(pinned.logical_bytes, before.logical_bytes + 6);
+    drop(mapping);
+    assert_eq!(child.read_at(0, &mut bytes), Ok(3));
+    assert_eq!(&bytes, b"abc");
+    drop(child);
+    let after = statfs(0).unwrap();
+    assert_eq!(after.unlinked_files, 0);
+    assert_eq!(after.free_data_blocks, before.free_data_blocks);
+    assert_eq!(after.free_inodes, before.free_inodes);
 }
 
 #[test]

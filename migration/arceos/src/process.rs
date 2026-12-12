@@ -9,6 +9,8 @@ use kspin::SpinNoIrq;
 use std::{println, sync::Arc};
 
 mod fd;
+mod mapping;
+pub(crate) use crate::memory::memory_error;
 #[cfg(feature = "disk-shell")]
 mod filesystem;
 #[cfg(feature = "disk-shell")]
@@ -61,23 +63,9 @@ pub(crate) fn with_memory<T>(
 
 /// Copy input without exposing the process table or permitting supervisor pages.
 pub(crate) fn read_user(pid: usize, address: usize, bytes: &mut [u8]) -> Result<(), isize> {
-    let table = TABLE.lock();
-    let process = table
-        .iter()
-        .flatten()
-        .find(|p| p.pid == pid)
-        .ok_or(mini_abi::ENOSYS)?;
-    if !process.space.can_access(
-        address,
-        bytes.len(),
-        MappingFlags::USER | MappingFlags::READ,
-    ) {
-        return Err(mini_abi::EFAULT);
-    }
-    process
-        .space
-        .read(address.into(), bytes)
-        .map_err(|_| mini_abi::EFAULT)
+    with_memory(pid, |space| {
+        space.read_user(address, bytes).map_err(memory_error)
+    })
 }
 
 /// Commit an already prepared image. No fallible operation remains here.
@@ -99,7 +87,7 @@ pub(crate) fn commit_image(
     userspace::sync_user_instructions();
     *frame = prepared.frame;
     drop(table);
-    drop(old);
+    fd::release(old);
     (old_root.as_usize(), new_root.as_usize())
 }
 
@@ -132,7 +120,7 @@ pub fn exited(pid: usize, status: i32) {
     let mut released = None;
     let mut table = TABLE.lock();
     if let Some(p) = table.iter_mut().flatten().find(|p| p.pid == pid) {
-        released = Some(core::mem::take(&mut p.files));
+        released = Some((core::mem::take(&mut p.files), p.space.take_mappings()));
         p.state = mini_abi::TASK_ZOMBIE;
         p.status = status;
         println!("MINIOS ARCEOS process exit pid={pid} status={status}");
@@ -379,14 +367,6 @@ fn taskinfo(pid: usize, start: usize, buffer: usize, capacity: usize) -> isize {
     count as isize
 }
 
-pub(crate) fn memory_error(error: axerrno::AxError) -> isize {
-    if error == axerrno::AxError::NoMemory {
-        mini_abi::ENOMEM
-    } else {
-        mini_abi::EFAULT
-    }
-}
-
 pub fn cow_fault(
     pid: usize,
     address: usize,
@@ -426,6 +406,7 @@ pub fn syscall(pid: usize, frame: &TrapFrame, number: usize) -> isize {
         | mini_abi::GETCWD
         | mini_abi::READDIRAT
         | mini_abi::READDIR
+        | mini_abi::FSTAT
         | mini_abi::STATFS => {
             filesystem::dispatch(pid, number, [frame.regs.a0, frame.regs.a1, frame.regs.a2])
                 .unwrap_or_else(|e| e)
@@ -435,6 +416,11 @@ pub fn syscall(pid: usize, frame: &TrapFrame, number: usize) -> isize {
         mini_abi::PIPE => fd::pipe(pid, frame.regs.a0),
         mini_abi::CLOSE => fd::close(pid, frame.regs.a0),
         mini_abi::DUP2 => fd::dup2(pid, frame.regs.a0, frame.regs.a1),
+        mini_abi::MMAP
+        | mini_abi::MUNMAP
+        | mini_abi::MINCORE
+        | mini_abi::MPROTECT
+        | mini_abi::MADVISE => mapping::dispatch(pid, frame, number).unwrap_or_else(|errno| errno),
         mini_abi::BRK => TABLE
             .lock()
             .iter_mut()

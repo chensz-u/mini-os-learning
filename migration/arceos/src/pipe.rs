@@ -137,7 +137,7 @@ impl Endpoint {
                 return Err(mini_abi::EFAULT);
             }
             space
-                .read(address.into(), &mut bytes[..count])
+                .read_user(address, &mut bytes[..count])
                 .map_err(process::memory_error)
         }) {
             return errno;
