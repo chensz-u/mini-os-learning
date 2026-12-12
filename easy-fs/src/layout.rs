@@ -1,7 +1,7 @@
-use super::{get_block_cache, BlockDevice, BLOCK_SZ};
+use super::{block_cache::mutation_cache, try_get_block_cache, BlockDevice, FsError, BLOCK_SZ};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::fmt::{Debug, Formatter, Result};
+use core::fmt::{self, Debug, Formatter};
 
 /// Magic number for sanity check
 const EFS_MAGIC: u32 = 0x3b800001;
@@ -18,7 +18,6 @@ const DIRECT_BOUND: usize = INODE_DIRECT_COUNT;
 /// The upper bound of indirect1 inode index
 const INDIRECT1_BOUND: usize = DIRECT_BOUND + INODE_INDIRECT1_COUNT;
 /// The upper bound of indirect2 inode indexs
-#[allow(unused)]
 const INDIRECT2_BOUND: usize = INDIRECT1_BOUND + INODE_INDIRECT2_COUNT;
 /// Super block of a filesystem
 #[repr(C)]
@@ -32,7 +31,7 @@ pub struct SuperBlock {
 }
 
 impl Debug for SuperBlock {
-    fn fmt(&self, f: &mut Formatter<'_>) -> Result {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         f.debug_struct("SuperBlock")
             .field("total_blocks", &self.total_blocks)
             .field("inode_bitmap_blocks", &self.inode_bitmap_blocks)
@@ -136,38 +135,36 @@ impl DiskInode {
         assert!(new_size >= self.size);
         Self::total_blocks(new_size) - Self::total_blocks(self.size)
     }
-    /// Get id of block given inner id
-    pub fn get_block_id(&self, inner_id: u32, block_device: &Arc<dyn BlockDevice>) -> u32 {
-        let inner_id = inner_id as usize;
+    /// Resolve direct and indirect blocks without publishing failed index reads.
+    fn try_get_block_id(
+        &self,
+        inner_id: usize,
+        device: &Arc<dyn BlockDevice>,
+    ) -> Result<u32, FsError> {
+        let entry = |sector: u32, index: usize| {
+            let block = try_get_block_cache(sector as usize, device.clone())?;
+            let value = block.lock().read(0, |ids: &IndirectBlock| ids[index]);
+            Ok::<_, FsError>(value)
+        };
         if inner_id < INODE_DIRECT_COUNT {
-            self.direct[inner_id]
+            Ok(self.direct[inner_id])
         } else if inner_id < INDIRECT1_BOUND {
-            get_block_cache(self.indirect1 as usize, Arc::clone(block_device))
-                .lock()
-                .read(0, |indirect_block: &IndirectBlock| {
-                    indirect_block[inner_id - INODE_DIRECT_COUNT]
-                })
-        } else {
+            entry(self.indirect1, inner_id - INODE_DIRECT_COUNT)
+        } else if inner_id < INDIRECT2_BOUND {
             let last = inner_id - INDIRECT1_BOUND;
-            let indirect1 = get_block_cache(self.indirect2 as usize, Arc::clone(block_device))
-                .lock()
-                .read(0, |indirect2: &IndirectBlock| {
-                    indirect2[last / INODE_INDIRECT1_COUNT]
-                });
-            get_block_cache(indirect1 as usize, Arc::clone(block_device))
-                .lock()
-                .read(0, |indirect1: &IndirectBlock| {
-                    indirect1[last % INODE_INDIRECT1_COUNT]
-                })
+            let index = entry(self.indirect2, last / INODE_INDIRECT1_COUNT)?;
+            entry(index, last % INODE_INDIRECT1_COUNT)
+        } else {
+            Err(FsError::Corrupt)
         }
     }
-    /// Inncrease the size of current disk inode
+    /// Increase the size of current disk inode
     pub fn increase_size(
         &mut self,
         new_size: u32,
         new_blocks: Vec<u32>,
         block_device: &Arc<dyn BlockDevice>,
-    ) {
+    ) -> Result<(), FsError> {
         let mut current_blocks = self.data_blocks();
         self.size = new_size;
         let mut total_blocks = self.data_blocks();
@@ -185,10 +182,10 @@ impl DiskInode {
             current_blocks -= INODE_DIRECT_COUNT as u32;
             total_blocks -= INODE_DIRECT_COUNT as u32;
         } else {
-            return;
+            return Ok(());
         }
         // fill indirect1
-        get_block_cache(self.indirect1 as usize, Arc::clone(block_device))
+        mutation_cache(self.indirect1 as usize, Arc::clone(block_device))?
             .lock()
             .modify(0, |indirect1: &mut IndirectBlock| {
                 while current_blocks < total_blocks.min(INODE_INDIRECT1_COUNT as u32) {
@@ -204,7 +201,7 @@ impl DiskInode {
             current_blocks -= INODE_INDIRECT1_COUNT as u32;
             total_blocks -= INODE_INDIRECT1_COUNT as u32;
         } else {
-            return;
+            return Ok(());
         }
         // fill indirect2 from (a0, b0) -> (a1, b1)
         let mut a0 = current_blocks as usize / INODE_INDIRECT1_COUNT;
@@ -212,7 +209,7 @@ impl DiskInode {
         let a1 = total_blocks as usize / INODE_INDIRECT1_COUNT;
         let b1 = total_blocks as usize % INODE_INDIRECT1_COUNT;
         // alloc low-level indirect1
-        get_block_cache(self.indirect2 as usize, Arc::clone(block_device))
+        mutation_cache(self.indirect2 as usize, Arc::clone(block_device))?
             .lock()
             .modify(0, |indirect2: &mut IndirectBlock| {
                 while (a0 < a1) || (a0 == a1 && b0 < b1) {
@@ -220,7 +217,7 @@ impl DiskInode {
                         indirect2[a0] = new_blocks.next().unwrap();
                     }
                     // fill current
-                    get_block_cache(indirect2[a0] as usize, Arc::clone(block_device))
+                    mutation_cache(indirect2[a0] as usize, Arc::clone(block_device))?
                         .lock()
                         .modify(0, |indirect1: &mut IndirectBlock| {
                             indirect1[b0] = new_blocks.next().unwrap();
@@ -232,30 +229,35 @@ impl DiskInode {
                         a0 += 1;
                     }
                 }
-            });
+                Ok(())
+            })
     }
 
     /// Visit and release allocated data/index blocks without a heap vector.
-    pub fn clear_with(&mut self, device: &Arc<dyn BlockDevice>, mut release: impl FnMut(u32)) {
+    pub fn clear_with(
+        &mut self,
+        device: &Arc<dyn BlockDevice>,
+        mut release: impl FnMut(u32) -> Result<(), FsError>,
+    ) -> Result<(), FsError> {
         let count = self.data_blocks() as usize;
         for block in self.direct.iter().take(count.min(INODE_DIRECT_COUNT)) {
-            release(*block);
+            release(*block)?;
         }
         if count > INODE_DIRECT_COUNT {
-            let entries = get_block_cache(self.indirect1 as usize, device.clone())
+            let entries = mutation_cache(self.indirect1 as usize, device.clone())?
                 .lock()
                 .read(0, |b: &IndirectBlock| *b);
             for block in entries
                 .iter()
                 .take((count - INODE_DIRECT_COUNT).min(INODE_INDIRECT1_COUNT))
             {
-                release(*block);
+                release(*block)?;
             }
-            release(self.indirect1);
+            release(self.indirect1)?;
         }
         if count > INDIRECT1_BOUND {
             let remaining = count - INDIRECT1_BOUND;
-            let outer = get_block_cache(self.indirect2 as usize, device.clone())
+            let outer = mutation_cache(self.indirect2 as usize, device.clone())?
                 .lock()
                 .read(0, |b: &IndirectBlock| *b);
             for (i, block) in outer
@@ -263,35 +265,36 @@ impl DiskInode {
                 .take((remaining + INODE_INDIRECT1_COUNT - 1) / INODE_INDIRECT1_COUNT)
                 .enumerate()
             {
-                let inner = get_block_cache(*block as usize, device.clone())
+                let inner = mutation_cache(*block as usize, device.clone())?
                     .lock()
                     .read(0, |b: &IndirectBlock| *b);
                 for data in inner
                     .iter()
                     .take((remaining - i * INODE_INDIRECT1_COUNT).min(INODE_INDIRECT1_COUNT))
                 {
-                    release(*data);
+                    release(*data)?;
                 }
-                release(*block);
+                release(*block)?;
             }
-            release(self.indirect2);
+            release(self.indirect2)?;
         }
         self.size = 0;
         self.direct.fill(0);
         self.indirect1 = 0;
         self.indirect2 = 0;
+        Ok(())
     }
     /// Read data from current disk inode
-    pub fn read_at(
+    pub fn try_read_at(
         &self,
         offset: usize,
         buf: &mut [u8],
         block_device: &Arc<dyn BlockDevice>,
-    ) -> usize {
+    ) -> Result<usize, FsError> {
         let mut start = offset;
         let end = offset.saturating_add(buf.len()).min(self.size as usize);
         if start >= end {
-            return 0;
+            return Ok(0);
         }
         let mut start_block = start / BLOCK_SZ;
         let mut read_size = 0usize;
@@ -302,10 +305,10 @@ impl DiskInode {
             // read and update read size
             let block_read_size = end_current_block - start;
             let dst = &mut buf[read_size..read_size + block_read_size];
-            get_block_cache(
-                self.get_block_id(start_block as u32, block_device) as usize,
+            try_get_block_cache(
+                self.try_get_block_id(start_block, block_device)? as usize,
                 Arc::clone(block_device),
-            )
+            )?
             .lock()
             .read(0, |data_block: &DataBlock| {
                 let src = &data_block[start % BLOCK_SZ..start % BLOCK_SZ + block_read_size];
@@ -319,7 +322,7 @@ impl DiskInode {
             start_block += 1;
             start = end_current_block;
         }
-        read_size
+        Ok(read_size)
     }
     /// Write data into current disk inode
     /// size must be adjusted properly beforehand
@@ -328,7 +331,7 @@ impl DiskInode {
         offset: usize,
         buf: &[u8],
         block_device: &Arc<dyn BlockDevice>,
-    ) -> usize {
+    ) -> Result<usize, FsError> {
         let mut start = offset;
         let end = (offset + buf.len()).min(self.size as usize);
         assert!(start <= end);
@@ -340,10 +343,11 @@ impl DiskInode {
             end_current_block = end_current_block.min(end);
             // write and update write size
             let block_write_size = end_current_block - start;
-            get_block_cache(
-                self.get_block_id(start_block as u32, block_device) as usize,
+            mutation_cache(
+                self.try_get_block_id(start_block, block_device)
+                    .map_err(|_| FsError::Io)? as usize,
                 Arc::clone(block_device),
-            )
+            )?
             .lock()
             .modify(0, |data_block: &mut DataBlock| {
                 let src = &buf[write_size..write_size + block_write_size];
@@ -358,7 +362,7 @@ impl DiskInode {
             start_block += 1;
             start = end_current_block;
         }
-        write_size
+        Ok(write_size)
     }
 }
 /// A directory entry

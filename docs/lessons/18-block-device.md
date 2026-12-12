@@ -6,7 +6,7 @@
 
 `build/fs.img` 是宿主 Linux 上的普通文件。QEMU 把它作为一个 VirtIO 块设备呈现给模拟机；内核驱动看到块编号与固定长度缓冲区，不认识宿主路径。easy-fs 再把块解释为目录项、inode、位图和文件内容。写用户文件最终会改变宿主这个映像，但不是直接打开宿主同名文件。
 
-[run.py](../../scripts/run.py) 加入 `-drive ... format=raw,cache=writethrough` 和 `virtio-blk-device`，为 QEMU 4.2.1 使用 legacy MMIO。设备可能落在八个 MMIO 槽的最后一个，所以 [fs.rs](../../os/src/fs.rs) 扫描 `0x10001000..0x10008000`，按 magic 与块设备 ID 选定它，不能假设第一个地址必有磁盘。
+[run.py](../../scripts/run.py) 加入 `-drive ... format=raw,cache=writethrough` 和 `virtio-blk-device`，为 QEMU 4.2.1 使用 legacy MMIO。设备可能落在八个 MMIO 槽的最后一个，所以 本课快照的 `fs.rs`（当前分支见 [fs_device.rs](../../os/src/fs_device.rs)）扫描 `0x10001000..0x10008000`，按 magic 与块设备 ID 选定它，不能假设第一个地址必有磁盘。
 
 ## 驱动怎样完成请求
 

@@ -11,10 +11,12 @@ def main():
     lessons = sorted((ROOT / "docs/lessons").glob("*.md"))
     if [p.name[:2] for p in lessons] != [f"{n:02}" for n in range(22)]:
         errors.append("Expected exactly lessons 00 through 21")
-    for n in range(1, 20):
+    labs = range(1, 21)
+    for n in labs:
         if not (ROOT / f"labs/L{n:02}/README.md").is_file():
             errors.append(f"Missing lab L{n:02}")
     files = [ROOT / n for n in ["README.md", "CHANGELOG.md", "THIRD_PARTY.md"]]
+    files += list((ROOT / "migration/arceos").glob("*.md"))
     files += list((ROOT / "docs").rglob("*.md")) + list((ROOT / "labs").rglob("*.md"))
     diagrams = 0
     for path in files:
@@ -39,7 +41,7 @@ def main():
                 errors.append(f"Missing Git tag {tag}")
     if errors:
         raise SystemExit("\n".join(errors))
-    print(f"docs: {len(lessons)} lessons, 19 labs, {len(files)} documents, {diagrams} Mermaid blocks; local links valid")
+    print(f"docs: {len(lessons)} lessons, {len(labs)} labs, {len(files)} documents, {diagrams} Mermaid blocks; local links valid")
 
 if __name__ == "__main__":
     main()

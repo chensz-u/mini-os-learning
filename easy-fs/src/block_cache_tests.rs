@@ -18,6 +18,56 @@ struct WriteGate {
     resume: mpsc::Receiver<()>,
 }
 
+struct WriteFault {
+    disk: Arc<Disk>,
+    failing: HostMutex<bool>,
+}
+
+impl BlockDevice for WriteFault {
+    fn read_block(&self, id: usize, out: &mut [u8]) {
+        self.disk.read_block(id, out)
+    }
+    fn write_block(&self, id: usize, data: &[u8]) {
+        self.disk.write_block(id, data)
+    }
+    fn try_write_block(&self, id: usize, data: &[u8]) -> Result<(), FsError> {
+        if *self.failing.lock().unwrap() {
+            return Err(FsError::Io);
+        }
+        self.disk.write_block(id, data);
+        Ok(())
+    }
+}
+
+#[test]
+fn failed_eviction_keeps_the_dirty_copy_until_successful_sync() {
+    let _serial = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    BLOCK_CACHE_MANAGER.lock().queue.clear();
+    let device = Arc::new(WriteFault {
+        disk: Disk::new(None),
+        failing: HostMutex::new(true),
+    });
+    get_block_cache(0, device.clone())
+        .lock()
+        .modify(0, |byte: &mut u8| *byte = 73);
+    for id in 1..BLOCK_CACHE_SIZE {
+        get_block_cache(id, device.clone());
+    }
+    let incoming = try_get_block_cache(BLOCK_CACHE_SIZE, device.clone());
+    *device.failing.lock().unwrap() = false;
+    assert!(matches!(incoming, Err(FsError::Io)));
+    assert_eq!(device.disk.writes.lock().unwrap()[0], 0);
+    assert_eq!(
+        *get_block_cache(0, device.clone()).lock().get_ref::<u8>(0),
+        73
+    );
+    block_cache_sync_all();
+    get_block_cache(BLOCK_CACHE_SIZE, device.clone());
+    block_cache_sync_all();
+    assert_eq!(device.disk.data.lock().unwrap()[0][0], 73);
+    assert_eq!(device.disk.writes.lock().unwrap()[0], 1);
+}
+
 struct Disk {
     data: HostMutex<Vec<[u8; BLOCK_SZ]>>,
     writes: HostMutex<Vec<usize>>,
@@ -107,7 +157,7 @@ fn sync_all_allows_nested_lookup_while_another_cache_is_locked() {
         let mut manager = BLOCK_CACHE_MANAGER
             .try_lock()
             .expect("sync holds the manager while waiting on a cache: nested lookup can deadlock");
-        let third = manager.get_block_cache(2, device);
+        let third = manager.try_get_block_cache(2, device).unwrap();
         drop(manager);
         third.lock().modify(0, |byte: &mut u8| *byte = 33);
         drop(held);
@@ -134,7 +184,9 @@ fn sync_snapshot_does_not_pin_all_slots_and_evicted_dirty_data_is_saved() {
             .try_lock()
             .expect("manager held during flush");
         // With sixteen Arc snapshots this panics despite fifteen idle slots.
-        let next = manager.get_block_cache(BLOCK_CACHE_SIZE, device);
+        let next = manager
+            .try_get_block_cache(BLOCK_CACHE_SIZE, device)
+            .unwrap();
         assert_eq!(manager.queue.len(), BLOCK_CACHE_SIZE);
         drop(next);
     });

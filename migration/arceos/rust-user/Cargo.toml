@@ -1,0 +1,14 @@
+[package]
+name = "minios-user-probe"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+mini-abi = { path = "../../../abi" }
+
+[profile.release]
+panic = "abort"
+opt-level = 2

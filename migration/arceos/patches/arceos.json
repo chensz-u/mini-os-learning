@@ -1,0 +1,49 @@
+{
+  "revision": "7e52baa8bed7a9dbfc59acfb9e07d3f71551d651",
+  "files": {
+    "modules/axalloc/Cargo.toml": {
+      "base": "8274362d902d63b3a17df0ccdd53ad0cb61b9fd38a14882f374d8a2376d4d1a2",
+      "patched": "efa68ac8b34bcd82c99fcb64cdfc7bb54120c909d384b4a7c5b2feae7e31a373"
+    },
+    "modules/axalloc/src/lib.rs": {
+      "base": "6bc6607e8ca20325881eeeba11159b3684df251db42bc19992eaefd1c6db9dde",
+      "patched": "69c01885b162e925f9da02451e3e2cd8106b26b9e33496b68c273132b6dd8cad"
+    },
+    "modules/axhal/linker.lds.S": {
+      "base": "fca58f1510093742cf46ea415faeca170622ea36b67c5fbcf1fc96cb81a9d658",
+      "patched": "fb5fb5ca33d46db1515fdb4ada71001f4b183c700a1535578c45f55696bebba6"
+    },
+    "modules/axmm/src/aspace.rs": {
+      "base": "c1e65a479b2d2a5035c57ff09e3cb9fc502f7f8c9b86ac60168ff2892329674a",
+      "patched": "ddbed2ff73b956eb20e5396533474bf5d09bfd56a2d721b0180c5589674bd19c"
+    },
+    "modules/axmm/src/backend/alloc.rs": {
+      "base": "36f9a0f0aaa0248ef8883809ba2c93b0b8ad32c2e44632dfbadc96dd427f583f",
+      "patched": "78e16dbbfa9fa30becd2d0d9737816f3c052ec4d1adf097a7de84bc565fe67ec"
+    },
+    "modules/axtask/Cargo.toml": {
+      "base": "f69a7d4bbb4debdeabeb4c65556853b07876c8930c266fa88a97bf329529b87f",
+      "patched": "2006ada7b7086d4c5f2ba8bbbdc617fc2baeb8450a0a130dc708f873dd9b1823"
+    },
+    "modules/axtask/src/api.rs": {
+      "base": "d05d42045a049f58dd5537c1431f78ca3e5ceb2b7e4a8aec891475c6001e9655",
+      "patched": "9301d8d331385037f87d3ff2bce3007f830efa608d606937b6db65a1fa9837a0"
+    },
+    "modules/axtask/src/lib.rs": {
+      "base": "6bb54d5b1d365414ba0bd37c7aeeeb1e383cc339ecd40e175b050887a24fc3e3",
+      "patched": "f502d491fdf8226ecfdec5d5b6e81e1db0749c751983bee1314674289c2b9d15"
+    },
+    "modules/axtask/src/task.rs": {
+      "base": "640dcc7e86ccf1d20abc4d44a729bcdb57e2e01a2680f559b3b2a91f5a01793a",
+      "patched": "4c7b06c23e70f11583ffe33d7cf8cd30936a90d63710a3402a2a325ae4e0bcd5"
+    },
+    "modules/axtask/src/task_ext.rs": {
+      "base": "49e225439b5b94247cd4293caa2974589e77b026de58a9225aee9cde76cbbab1",
+      "patched": "69ea992ca686c38285a68c1b78befd28ef696687a1b6779a0d4c02f3a97bd8f0"
+    },
+    "modules/axalloc/src/failure.rs": {
+      "base": null,
+      "patched": "45366cc2d397b09bac755f38fdd3ea304efe0d157d30bf2c2a9ef97e2708ed6a"
+    }
+  }
+}

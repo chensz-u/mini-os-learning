@@ -188,6 +188,9 @@ pub fn println_to(fd: usize, args: fmt::Arguments) {
 pub fn read(fd: usize, bytes: &mut [u8]) -> isize {
     syscall(READ, [fd, bytes.as_mut_ptr() as usize, bytes.len()])
 }
+pub fn read_wait(fd: usize, bytes: &mut [u8]) -> isize {
+    syscall(READ_WAIT, [fd, bytes.as_mut_ptr() as usize, bytes.len()])
+}
 pub fn open(name: &str, flags: usize) -> isize {
     syscall(OPEN, [name.as_ptr() as usize, name.len(), flags])
 }

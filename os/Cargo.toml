@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
+mini-vfs = { path = "../vfs" }
 mini-abi = { path = "../abi" }
 learning-core = { path = "../learning-core" }
 buddy_system_allocator = "=0.9.1"
@@ -12,4 +13,5 @@ spin = "=0.9.9"
 virtio-drivers = "=0.1.0"
 
 [features]
+file-probe = ["mini-vfs/file-probe"]
 directory-test = ["easy-fs/directory-test"]

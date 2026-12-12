@@ -13,4 +13,8 @@ Local changes:
 - 2026-10-05: add checked inode/data/index allocation with preparation rollback, bounded bitmap accounting, directory tombstone reuse, name detachment and explicit last-owner inode reclamation. Legacy disk layouts remain unchanged. Kernel and packer use checked calls; old compatibility allocation methods remain for fresh-filesystem initialization.
 - Key the shared block cache by device identity and block number, after a host test reproduced cross-device cache contamination.
 
-The MiniOS wrapper retains a 1 MiB file limit, 64 visible root entries and 24 MiB logical quota on its fixed 32 MiB image. Deleted-open files remain charged until their last open object disappears. Root-directory high-water blocks are retained and counted. No subdirectories, hardlinks, rename, journaling, crash recovery, global allocator OOM recovery or recoverable device-I/O API are claimed. These are local GPL-3.0 changes to the attributed upstream implementation, not a separately invented filesystem.
+- The shared MiniOS file layer now lives in [mini-vfs](../vfs/src/lib.rs). It supports directories, 64 named entries across the tree, a 1 MiB file limit and a 24 MiB logical quota. Deleted files still open count toward usage until the final reference is released.
+- The ArceOS driver uses fallible block and cache operations. The original teaching kernel retains its legacy driver policy.
+- MiniOS adds a [redo journal](../docs/design/storage-journal.md), commit boundaries and detached inode tracking. A separate 2 MiB prefix keeps the existing 32 MiB easy-fs layout intact. Plain images remain unjournaled.
+
+These local changes retain the upstream GPL-3.0 license.

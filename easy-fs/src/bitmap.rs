@@ -1,4 +1,4 @@
-use super::{get_block_cache, BlockDevice, BLOCK_SZ};
+use super::{block_cache::mutation_cache, try_get_block_cache, BlockDevice, FsError, BLOCK_SZ};
 use alloc::sync::Arc;
 /// A bitmap block
 type BitmapBlock = [u64; 64];
@@ -28,18 +28,19 @@ impl Bitmap {
     /// Allocate a new block from a block device
     pub fn alloc(&self, block_device: &Arc<dyn BlockDevice>) -> Option<usize> {
         self.alloc_bounded(block_device, self.maximum())
+            .expect("format bitmap")
     }
     /// Allocate only inside the actual region described by the superblock.
     pub fn alloc_bounded(
         &self,
         block_device: &Arc<dyn BlockDevice>,
         limit: usize,
-    ) -> Option<usize> {
+    ) -> Result<Option<usize>, FsError> {
         for block_id in 0..self.blocks {
-            let pos = get_block_cache(
+            let pos = mutation_cache(
                 block_id + self.start_block_id as usize,
                 Arc::clone(block_device),
-            )
+            )?
             .lock()
             .modify(0, |bitmap_block: &mut BitmapBlock| {
                 if let Some((bits64_pos, inner_pos)) =
@@ -63,40 +64,47 @@ impl Bitmap {
                 }
             });
             if pos.is_some() {
-                return pos;
+                return Ok(pos);
             }
         }
-        None
+        Ok(None)
     }
     /// Deallocate a block
-    pub fn dealloc(&self, block_device: &Arc<dyn BlockDevice>, bit: usize) {
+    pub fn dealloc(&self, block_device: &Arc<dyn BlockDevice>, bit: usize) -> Result<(), FsError> {
         let (block_pos, bits64_pos, inner_pos) = decomposition(bit);
-        get_block_cache(block_pos + self.start_block_id, Arc::clone(block_device))
+        mutation_cache(block_pos + self.start_block_id, Arc::clone(block_device))?
             .lock()
             .modify(0, |bitmap_block: &mut BitmapBlock| {
                 assert!(bitmap_block[bits64_pos] & (1u64 << inner_pos) > 0);
                 bitmap_block[bits64_pos] -= 1u64 << inner_pos;
             });
+        Ok(())
     }
     /// Get the max number of allocatable blocks
     pub fn maximum(&self) -> usize {
         self.blocks * BLOCK_BITS
     }
     /// Test an allocated identity, rejecting indices outside this bitmap.
-    pub fn contains(&self, device: &Arc<dyn BlockDevice>, bit: usize) -> bool {
+    pub fn try_contains(&self, device: &Arc<dyn BlockDevice>, bit: usize) -> Result<bool, FsError> {
         if bit >= self.maximum() {
-            return false;
+            return Ok(false);
         }
         let (block, word, offset) = decomposition(bit);
-        get_block_cache(self.start_block_id + block, device.clone())
-            .lock()
-            .read(0, |words: &BitmapBlock| words[word] & (1u64 << offset) != 0)
+        Ok(
+            try_get_block_cache(self.start_block_id + block, device.clone())?
+                .lock()
+                .read(0, |words: &BitmapBlock| words[word] & (1u64 << offset) != 0),
+        )
     }
     /// Count free bits within a true allocation boundary.
-    pub fn free_count(&self, device: &Arc<dyn BlockDevice>, limit: usize) -> usize {
+    pub fn free_count(
+        &self,
+        device: &Arc<dyn BlockDevice>,
+        limit: usize,
+    ) -> Result<usize, FsError> {
         let mut free = 0;
         for block in 0..self.blocks {
-            free += get_block_cache(self.start_block_id + block, device.clone())
+            free += try_get_block_cache(self.start_block_id + block, device.clone())?
                 .lock()
                 .read(0, |words: &BitmapBlock| {
                     words
@@ -114,6 +122,6 @@ impl Bitmap {
                         .sum::<usize>()
                 });
         }
-        free
+        Ok(free)
     }
 }

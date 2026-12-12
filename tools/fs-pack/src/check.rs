@@ -1,8 +1,10 @@
 //! Read-only validation of the fixed MiniOS image format, before typed access.
 use super::{valid_name, BLOCKS};
+use easy_fs::journal::{empty_control, inspect, JournalStatus, HOME, VOLUME_BLOCKS};
+use easy_fs::FsError;
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File};
-use std::io::{Read, Seek, SeekFrom};
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 const BLOCK: usize = 512;
@@ -196,18 +198,68 @@ fn validate(bytes: &[u8]) -> Result<(usize, usize), String> {
     Ok((inodes.len(), scan.owners.len()))
 }
 
-pub fn file(file: &mut File) -> Result<(usize, usize), String> {
-    if file.metadata().map_err(|e| e.to_string())?.len() != BLOCKS as u64 * BLOCK as u64 {
-        return Err("check: image must be exactly 32 MiB".into());
+pub struct CheckedVolume {
+    pub home_offset: u64,
+    inodes: usize,
+    blocks: usize,
+}
+
+pub fn supported_size(len: u64) -> bool {
+    len == (VOLUME_BLOCKS * BLOCK) as u64 || len == BLOCKS as u64 * BLOCK as u64
+}
+
+/// Both the offline checker and the updater must agree on the exact home
+/// position. A pending transaction belongs to guest recovery, never the packer.
+pub fn file(input: &mut File) -> Result<CheckedVolume, String> {
+    let len = input.metadata().map_err(|e| e.to_string())?.len();
+    if !supported_size(len) {
+        return Err("check: expected a 32 MiB raw or 34 MiB journal image".into());
     }
-    file.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
+    let home_offset = if len == (VOLUME_BLOCKS * BLOCK) as u64 {
+        let status = inspect(|sector, out| {
+            input
+                .seek(SeekFrom::Start((sector * BLOCK) as u64))
+                .and_then(|_| input.read_exact(out))
+                .map_err(|_| FsError::Io)
+        })
+        .map_err(|error| match error {
+            FsError::Corrupt => "check: corrupt journal; image unchanged".to_string(),
+            _ => format!("check: cannot inspect journal: {error:?}; image unchanged"),
+        })?;
+        match status {
+            JournalStatus::Clean => (HOME * BLOCK) as u64,
+            JournalStatus::Replay(sectors) => {
+                return Err(format!(
+                    "check: journal needs recovery: committed sectors={sectors}; image unchanged"
+                ));
+            }
+            JournalStatus::Reclaim(orphans) => {
+                return Err(format!(
+                    "check: journal needs recovery: detached inodes={orphans}; image unchanged"
+                ));
+            }
+        }
+    } else {
+        0
+    };
+    let (inodes, blocks) = validate(&snapshot(input, home_offset)?)?;
+    Ok(CheckedVolume {
+        home_offset,
+        inodes,
+        blocks,
+    })
+}
+
+fn snapshot(file: &mut File, offset: u64) -> Result<Vec<u8>, String> {
+    file.seek(SeekFrom::Start(offset))
+        .map_err(|e| e.to_string())?;
     let mut bytes = vec![0; BLOCKS as usize * BLOCK];
     file.read_exact(&mut bytes)
         .map_err(|e| format!("check: read: {e}"))?;
-    validate(&bytes)
+    Ok(bytes)
 }
 
-pub fn run(path: &Path) -> Result<(), String> {
+fn regular(path: &Path) -> Result<File, String> {
     if !fs::symlink_metadata(path)
         .map_err(|e| e.to_string())?
         .file_type()
@@ -215,7 +267,40 @@ pub fn run(path: &Path) -> Result<(), String> {
     {
         return Err("check: image must be a regular file, not a device or symlink".into());
     }
-    let (inodes, blocks) = file(&mut File::open(path).map_err(|e| e.to_string())?)?;
+    File::open(path).map_err(|e| e.to_string())
+}
+
+/// Offline conversion. The exact bytes checked are the bytes copied.
+/// Write the volume signature last so an interrupted copy is not mountable.
+pub fn journal_copy(source: &Path, destination: &Path) -> Result<(), String> {
+    let mut src = regular(source)?;
+    if src.metadata().map_err(|e| e.to_string())?.len() != (BLOCKS as usize * BLOCK) as u64 {
+        return Err("journal-copy requires a 32 MiB raw image".into());
+    }
+    let bytes = snapshot(&mut src, 0)?;
+    validate(&bytes)?;
+    let mut out = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(destination)
+        .map_err(|e| e.to_string())?;
+    out.seek(SeekFrom::Start((HOME * BLOCK) as u64))
+        .and_then(|_| out.write_all(&bytes))
+        .and_then(|_| out.sync_all())
+        .and_then(|_| out.rewind())
+        .and_then(|_| out.write_all(&empty_control()))
+        .and_then(|_| out.sync_all())
+        .map_err(|e| format!("journal-copy: {e}"))?;
+    println!(
+        "[fs-journal] created {} from checked raw image",
+        destination.display()
+    );
+    Ok(())
+}
+
+pub fn run(path: &Path) -> Result<(), String> {
+    let mut input = regular(path)?;
+    let CheckedVolume { inodes, blocks, .. } = file(&mut input)?;
     println!("[fs-check] consistent: {inodes} allocated inodes, {blocks} owned data/index blocks; read-only");
     Ok(())
 }

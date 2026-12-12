@@ -17,12 +17,14 @@ io-error-test:
 # Keep fs-pack's shared cache and failure-injection fixtures isolated.
 host-test:
 	cargo test --locked -p mini-abi -p learning-core
-	cargo test --locked -p easy-fs --lib
+	cargo test --locked -p easy-fs --lib --test journal
+	cargo test --locked -p mini-vfs --lib -- --test-threads=1
 	cargo test --locked -p fs-pack -- --test-threads=1
 	cargo test --locked -p fs-pack --features directory-test --test directories failures -- --test-threads=1
 	cargo test --locked -p fs-pack --features directory-test --test directories parent_index_preparation -- --test-threads=1
 	$(PYTHON) scripts/test_harness.py
 	$(PYTHON) labs/L19/check.py labs/L19/solution.py
+	$(PYTHON) labs/L20/check.py labs/L20/solution.py
 	$(PYTHON) scripts/test_frame_rollback.py
 	$(PYTHON) scripts/test_vm_acceptance.py
 	$(PYTHON) scripts/test_kernel_acceptance.py
@@ -34,7 +36,7 @@ host-test:
 debug: build
 	$(PYTHON) scripts/run.py $(CASE) --debug
 fmt:
-	cargo fmt -p mini-os -p mini-user -p mini-abi -p learning-core -p fs-pack -- --check
+	cargo fmt -p mini-os -p mini-user -p mini-abi -p learning-core -p easy-fs -p mini-vfs -p fs-pack -- --check
 docs:
 	$(PYTHON) scripts/check_docs.py
 fs-image:
@@ -43,3 +45,22 @@ fs-image:
 fs-update:
 	$(PYTHON) scripts/build.py shell
 	$(PYTHON) scripts/fs_image.py --apps build/fs-apps --update
+
+# ArceOS uses its own pinned toolchain. Keep the original default target and
+# course commands above so every lesson remains runnable.
+ARCEOS := migration/arceos
+.PHONY: arceos arceos-disk arceos-journal arceos-host-test arceos-test arceos-recovery
+arceos:
+	$(PYTHON) $(ARCEOS)/shell.py
+arceos-disk:
+	$(PYTHON) $(ARCEOS)/disk_shell.py
+arceos-journal:
+	$(PYTHON) $(ARCEOS)/journal_shell.py
+arceos-host-test:
+	$(PYTHON) -m unittest discover -s $(ARCEOS) -p 'test_*.py'
+	bash $(ARCEOS)/env.sh cargo fmt --manifest-path $(ARCEOS)/Cargo.toml -- --check
+	bash $(ARCEOS)/env.sh cargo fmt --manifest-path $(ARCEOS)/rust-user/Cargo.toml -- --check
+arceos-recovery:
+	$(PYTHON) $(ARCEOS)/journal_shell.py --check
+arceos-test:
+	PYTHON="$(PYTHON)" bash $(ARCEOS)/verify.sh

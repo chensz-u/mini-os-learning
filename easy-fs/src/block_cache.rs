@@ -1,4 +1,4 @@
-use super::{BlockDevice, BLOCK_SZ};
+use super::{BlockDevice, FsError, BLOCK_SZ};
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::sync::{Arc, Weak};
@@ -13,15 +13,15 @@ use spin::Mutex;
 struct CacheData(ManuallyDrop<Box<[u8; BLOCK_SZ]>>);
 
 impl CacheData {
-    pub fn new() -> Self {
+    fn try_new() -> Result<Self, FsError> {
         let data = unsafe {
-            let raw = alloc::alloc::alloc(Self::layout());
+            let raw = alloc::alloc::alloc_zeroed(Self::layout());
             if raw.is_null() {
-                alloc::alloc::handle_alloc_error(Self::layout());
+                return Err(FsError::NoMemory);
             }
             Box::from_raw(raw as *mut [u8; BLOCK_SZ])
         };
-        Self(ManuallyDrop::new(data))
+        Ok(Self(ManuallyDrop::new(data)))
     }
 
     fn layout() -> Layout {
@@ -64,16 +64,15 @@ pub struct BlockCache {
 
 impl BlockCache {
     /// Load a new BlockCache from disk.
-    pub fn new(block_id: usize, block_device: Arc<dyn BlockDevice>) -> Self {
-        // for alignment and move effciency
-        let mut cache = CacheData::new();
-        block_device.read_block(block_id, cache.as_mut());
-        Self {
+    fn try_new(block_id: usize, block_device: Arc<dyn BlockDevice>) -> Result<Self, FsError> {
+        let mut cache = CacheData::try_new()?;
+        block_device.try_read_block(block_id, cache.as_mut())?;
+        Ok(Self {
             cache,
             block_id,
             block_device,
             modified: false,
-        }
+        })
     }
     /// Get the address of an offset inside the cached block data
     fn addr_of_offset(&self, offset: usize) -> *const u8 {
@@ -113,18 +112,13 @@ impl BlockCache {
         f(self.get_mut(offset))
     }
 
-    pub fn sync(&mut self) {
+    fn try_sync(&mut self) -> Result<(), FsError> {
         if self.modified {
-            self.modified = false;
             self.block_device
-                .write_block(self.block_id, self.cache.as_ref());
+                .try_write_block(self.block_id, self.cache.as_ref())?;
+            self.modified = false;
         }
-    }
-}
-
-impl Drop for BlockCache {
-    fn drop(&mut self) {
-        self.sync()
+        Ok(())
     }
 }
 /// Use a block cache of 16 blocks
@@ -141,14 +135,14 @@ impl BlockCacheManager {
         }
     }
 
-    pub fn get_block_cache(
+    fn try_get_block_cache(
         &mut self,
         block_id: usize,
         block_device: Arc<dyn BlockDevice>,
-    ) -> Arc<Mutex<BlockCache>> {
+    ) -> Result<Arc<Mutex<BlockCache>>, FsError> {
         let key = (block_id, Arc::as_ptr(&block_device) as *const () as usize);
         if let Some(pair) = self.queue.iter().find(|pair| pair.0 == key) {
-            Arc::clone(&pair.1)
+            Ok(Arc::clone(&pair.1))
         } else {
             // substitute
             if self.queue.len() == BLOCK_CACHE_SIZE {
@@ -159,18 +153,20 @@ impl BlockCacheManager {
                     .enumerate()
                     .find(|(_, pair)| Arc::strong_count(&pair.1) == 1)
                 {
-                    self.queue.drain(idx..=idx);
+                    // Only the manager holds this entry, so no client can be
+                    // waiting for the manager with this cache locked. Evict
+                    // only after writeback succeeds, never from Drop.
+                    self.queue[idx].1.lock().try_sync()?;
+                    self.queue.remove(idx);
                 } else {
-                    panic!("Run out of BlockCache!");
+                    return Err(FsError::NoMemory);
                 }
             }
-            // load block into mem and push back
-            let block_cache = Arc::new(Mutex::new(BlockCache::new(
-                block_id,
-                Arc::clone(&block_device),
-            )));
+            // Publish only a complete read. A device may have partially filled
+            // the transfer buffer before reporting an error.
+            let block_cache = Arc::new(Mutex::new(BlockCache::try_new(block_id, block_device)?));
             self.queue.push_back((key, Arc::clone(&block_cache)));
-            block_cache
+            Ok(block_cache)
         }
     }
 }
@@ -185,12 +181,44 @@ pub fn get_block_cache(
     block_id: usize,
     block_device: Arc<dyn BlockDevice>,
 ) -> Arc<Mutex<BlockCache>> {
+    try_get_block_cache(block_id, block_device).expect("infallible block cache access")
+}
+
+pub(crate) fn try_get_block_cache(
+    block_id: usize,
+    block_device: Arc<dyn BlockDevice>,
+) -> Result<Arc<Mutex<BlockCache>>, FsError> {
     BLOCK_CACHE_MANAGER
         .lock()
-        .get_block_cache(block_id, block_device)
+        .try_get_block_cache(block_id, block_device)
 }
+/// A failed multi-block mutation may leave inconsistent private changes.
+/// The caller holds the filesystem lock and has disabled this mount.
+pub(crate) fn discard_device(device: &Arc<dyn BlockDevice>) {
+    let id = Arc::as_ptr(device) as *const () as usize;
+    BLOCK_CACHE_MANAGER
+        .lock()
+        .queue
+        .retain(|((_, dev), _)| *dev != id);
+}
+
+/// Cache misses inside a metadata commit cannot be retried independently.
+/// Report any failed acquisition to the mount's mutation boundary.
+pub(crate) fn mutation_cache(
+    block: usize,
+    device: Arc<dyn BlockDevice>,
+) -> Result<Arc<Mutex<BlockCache>>, FsError> {
+    try_get_block_cache(block, device).map_err(|_| FsError::Io)
+}
+
 /// Sync the current cache snapshot; concurrent later writes need another sync.
 pub fn block_cache_sync_all() {
+    try_block_cache_sync_all().expect("infallible filesystem writeback")
+}
+
+/// Flush dirty entries until the first device failure. Failed entries stay
+/// dirty and can be flushed again without re-executing the filesystem call.
+pub fn try_block_cache_sync_all() -> Result<(), FsError> {
     // Weak entries leave idle slots evictable, without allocating a snapshot.
     let mut snapshot: [Option<Weak<Mutex<BlockCache>>>; BLOCK_CACHE_SIZE] =
         core::array::from_fn(|_| None);
@@ -211,9 +239,10 @@ pub fn block_cache_sync_all() {
         if let Some(cache) = cache {
             // Inode operations can request the manager while holding a cache.
             // Never hold the manager while waiting on this lock or doing I/O.
-            cache.lock().sync();
+            cache.lock().try_sync()?;
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]

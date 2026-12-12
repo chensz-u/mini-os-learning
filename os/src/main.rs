@@ -9,6 +9,7 @@ mod fd;
 #[cfg(frame_audit)]
 mod frame_audit;
 mod fs;
+mod fs_device;
 mod mm;
 mod pipe;
 #[cfg(protection_probe)]
@@ -95,7 +96,7 @@ pub extern "C" fn rust_main() -> ! {
                 | "T41"
                 | "shell"
         ) {
-            assert!(fs::init(), "missing or incompatible teaching disk");
+            assert!(fs_device::init(), "missing or incompatible teaching disk");
             println!("[fs] mounted image files={}", fs::root().ls().len());
         }
         if CASE == "T08" {

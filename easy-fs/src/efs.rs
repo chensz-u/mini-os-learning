@@ -7,6 +7,8 @@ use alloc::sync::Arc;
 use spin::Mutex;
 ///An easy file system on block
 pub struct EasyFileSystem {
+    // Only an error inside a multi-block mutation disables further access.
+    pub(crate) aborted: bool,
     ///Real device
     pub block_device: Arc<dyn BlockDevice>,
     ///Inode bitmap
@@ -41,6 +43,7 @@ impl EasyFileSystem {
             data_bitmap_blocks as usize,
         );
         let mut efs = Self {
+            aborted: false,
             block_device: Arc::clone(&block_device),
             inode_bitmap,
             data_bitmap,
@@ -85,26 +88,34 @@ impl EasyFileSystem {
     }
     /// Open a block device as a filesystem
     pub fn open(block_device: Arc<dyn BlockDevice>) -> Arc<Mutex<Self>> {
-        // read SuperBlock
-        get_block_cache(0, Arc::clone(&block_device))
-            .lock()
-            .read(0, |super_block: &SuperBlock| {
-                assert!(super_block.is_valid(), "Error loading EFS!");
-                let inode_total_blocks =
-                    super_block.inode_bitmap_blocks + super_block.inode_area_blocks;
-                let efs = Self {
-                    block_device,
-                    inode_bitmap: Bitmap::new(1, super_block.inode_bitmap_blocks as usize),
-                    data_bitmap: Bitmap::new(
-                        (1 + inode_total_blocks) as usize,
-                        super_block.data_bitmap_blocks as usize,
-                    ),
-                    inode_area_start_block: 1 + super_block.inode_bitmap_blocks,
-                    data_area_start_block: 1 + inode_total_blocks + super_block.data_bitmap_blocks,
-                    data_area_blocks: super_block.data_area_blocks,
-                };
-                Arc::new(Mutex::new(efs))
-            })
+        Self::open_checked(block_device, |_| true).expect("Error loading EFS!")
+    }
+    /// Check the exact sector used to construct the filesystem. Device failures
+    /// stay distinct from an unrecognized superblock or incompatible layout.
+    pub fn open_checked(
+        block_device: Arc<dyn BlockDevice>,
+        valid: impl FnOnce(&[u8; BLOCK_SZ]) -> bool,
+    ) -> Result<Arc<Mutex<Self>>, FsError> {
+        let block = crate::try_get_block_cache(0, block_device.clone())?;
+        let cache = block.lock();
+        let super_block = cache.get_ref::<SuperBlock>(0);
+        if !super_block.is_valid() || !cache.read(0, valid) {
+            return Err(FsError::Invalid);
+        }
+        let inode_total_blocks = super_block.inode_bitmap_blocks + super_block.inode_area_blocks;
+        let efs = Self {
+            aborted: false,
+            block_device,
+            inode_bitmap: Bitmap::new(1, super_block.inode_bitmap_blocks as usize),
+            data_bitmap: Bitmap::new(
+                (1 + inode_total_blocks) as usize,
+                super_block.data_bitmap_blocks as usize,
+            ),
+            inode_area_start_block: 1 + super_block.inode_bitmap_blocks,
+            data_area_start_block: 1 + inode_total_blocks + super_block.data_bitmap_blocks,
+            data_area_blocks: super_block.data_area_blocks,
+        };
+        Ok(Arc::new(Mutex::new(efs)))
     }
     /// Get the root inode of the filesystem
     pub fn root_inode(efs: &Arc<Mutex<Self>>) -> Inode {
@@ -139,14 +150,14 @@ impl EasyFileSystem {
             return Err(FsError::NoSpace);
         }
         self.inode_bitmap
-            .alloc(&self.block_device)
+            .alloc_bounded(&self.block_device, self.inode_bitmap.maximum())?
             .map(|id| id as u32)
             .ok_or(FsError::NoSpace)
     }
     /// Release a non-root inode slot.
-    pub fn dealloc_inode(&mut self, id: u32) {
+    pub fn dealloc_inode(&mut self, id: u32) -> Result<(), FsError> {
         assert!(id != 0);
-        self.inode_bitmap.dealloc(&self.block_device, id as usize);
+        self.inode_bitmap.dealloc(&self.block_device, id as usize)
     }
     /// Recover inode identity from its unchanged disk position.
     pub fn inode_id(&self, block: usize, offset: usize) -> u32 {
@@ -156,16 +167,20 @@ impl EasyFileSystem {
     }
     /// Read exact bitmap statistics, excluding invalid tail bits.
     pub fn space_info(&self) -> SpaceInfo {
-        SpaceInfo {
+        self.try_space_info().expect("infallible bitmap read")
+    }
+    /// Return exact counts only if every relevant bitmap block could be read.
+    pub fn try_space_info(&self) -> Result<SpaceInfo, FsError> {
+        Ok(SpaceInfo {
             data_blocks: self.data_area_blocks as usize,
             free_data_blocks: self
                 .data_bitmap
-                .free_count(&self.block_device, self.data_area_blocks as usize),
+                .free_count(&self.block_device, self.data_area_blocks as usize)?,
             inodes: self.inode_bitmap.maximum(),
             free_inodes: self
                 .inode_bitmap
-                .free_count(&self.block_device, self.inode_bitmap.maximum()),
-        }
+                .free_count(&self.block_device, self.inode_bitmap.maximum())?,
+        })
     }
 
     /// Allocate a data block
@@ -179,13 +194,13 @@ impl EasyFileSystem {
             return Err(FsError::NoSpace);
         }
         self.data_bitmap
-            .alloc_bounded(&self.block_device, self.data_area_blocks as usize)
+            .alloc_bounded(&self.block_device, self.data_area_blocks as usize)?
             .map(|id| id as u32 + self.data_area_start_block)
             .ok_or(FsError::NoSpace)
     }
     /// Deallocate a data block
-    pub fn dealloc_data(&mut self, block_id: u32) {
-        get_block_cache(block_id as usize, Arc::clone(&self.block_device))
+    pub fn dealloc_data(&mut self, block_id: u32) -> Result<(), FsError> {
+        crate::block_cache::mutation_cache(block_id as usize, Arc::clone(&self.block_device))?
             .lock()
             .modify(0, |data_block: &mut DataBlock| {
                 data_block.iter_mut().for_each(|p| {

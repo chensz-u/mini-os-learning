@@ -1,0 +1,71 @@
+name: ArceOS migration
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/arceos.yml"
+      - ".gitmodules"
+      - "third_party/arceos"
+      - "migration/arceos/**"
+      - "labs/L20/*.py"
+      - "abi/**"
+      - "learning-core/**"
+      - "user/**"
+      - "easy-fs/**"
+      - "tools/fs-pack/**"
+      - "vfs/**"
+      - "Cargo.lock"
+      - "scripts/build.py"
+      - "scripts/fs_image.py"
+      - "Cargo.toml"
+      - "Makefile"
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/arceos.yml"
+      - ".gitmodules"
+      - "third_party/arceos"
+      - "migration/arceos/**"
+      - "labs/L20/*.py"
+      - "abi/**"
+      - "learning-core/**"
+      - "user/**"
+      - "easy-fs/**"
+      - "tools/fs-pack/**"
+      - "vfs/**"
+      - "Cargo.lock"
+      - "scripts/build.py"
+      - "scripts/fs_image.py"
+      - "Cargo.toml"
+      - "Makefile"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  migrate:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # disk_upgrade.py builds the pinned v0.4.1 ancestor in a private clone.
+          fetch-depth: 0
+          submodules: true
+          persist-credentials: false
+      - name: Use crates.io on the hosted runner
+        run: mv .cargo/config.toml "$RUNNER_TEMP/minios-local-registry.toml"
+      - name: RISC-V tools and locked migration toolchain
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y qemu-system-misc binutils-riscv64-linux-gnu
+          rustup toolchain install 1.85.0 --profile minimal --target riscv64gc-unknown-none-elf
+          bash migration/arceos/setup.sh
+      - name: Host checks and formatting
+        run: make arceos-host-test
+      - name: User processes, Shell, disk recovery, v0.4.1 upgrade and I/O
+        run: make arceos-test
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: arceos-qemu-evidence
+          path: build/arceos-ci/
+          if-no-files-found: ignore

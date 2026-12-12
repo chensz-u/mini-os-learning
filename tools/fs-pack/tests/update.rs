@@ -28,6 +28,38 @@ impl Scratch {
         self.0.join("apps")
     }
 }
+
+#[test]
+fn update_clean_journal_preserves_user_data_and_rejects_unrecovered_volumes() {
+    let tmp = Scratch::new("journal");
+    file(&tmp.image(), "mine", Some("my own work"));
+    let target = tmp.0.join("journal.img");
+    let copy = Command::new(env!("CARGO_BIN_EXE_fs-pack"))
+        .arg(tmp.image())
+        .arg("--journal-copy")
+        .arg(&target)
+        .output()
+        .unwrap();
+    assert!(copy.status.success());
+    fs::write(tmp.apps().join("hello"), b"\x7fELFnew journal app").unwrap();
+    let update = || pack(&target, &tmp.apps(), &["--update"]);
+    let applied = update();
+    assert!(applied.status.success(), "{:?}", applied);
+    let bytes = fs::read(&target).unwrap();
+    assert_eq!(bytes.len(), 34 * 1024 * 1024);
+    let extracted = tmp.0.join("after.img");
+    fs::write(&extracted, &bytes[2 * 1024 * 1024..]).unwrap();
+    for (name, expected) in [("hello", "new journal app"), ("mine", "my own work")] {
+        assert!(String::from_utf8_lossy(&file(&extracted, name, None).stdout).contains(expected));
+    }
+    for offset in [0, 512, 2 * 1024 * 1024] {
+        let mut broken = bytes.clone();
+        broken[offset] ^= 1;
+        fs::write(&target, &broken).unwrap();
+        assert!(!update().status.success());
+        assert!(fs::read(&target).unwrap() == broken);
+    }
+}
 impl Drop for Scratch {
     fn drop(&mut self) {
         fs::remove_dir_all(&self.0).unwrap();

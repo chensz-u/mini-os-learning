@@ -1,0 +1,413 @@
+diff --git a/modules/axalloc/Cargo.toml b/modules/axalloc/Cargo.toml
+index 139012ef..e5b5c988 100644
+--- a/modules/axalloc/Cargo.toml
++++ b/modules/axalloc/Cargo.toml
+@@ -10,6 +10,7 @@ repository = "https://github.com/arceos-org/arceos/tree/main/modules/axalloc"
+ documentation = "https://arceos-org.github.io/arceos/axalloc/index.html"
+
+ [features]
++minios-fault-injection = []
+ default = ["tlsf", "allocator/page-alloc-256m"]
+ tlsf = ["allocator/tlsf"]
+ slab = ["allocator/slab"]
+diff --git a/modules/axalloc/src/lib.rs b/modules/axalloc/src/lib.rs
+index ef6f0f6c..d24e1a34 100644
+--- a/modules/axalloc/src/lib.rs
++++ b/modules/axalloc/src/lib.rs
+@@ -3,7 +3,7 @@
+ //! It provides [`GlobalAllocator`], which implements the trait
+ //! [`core::alloc::GlobalAlloc`]. A static global variable of type
+ //! [`GlobalAllocator`] is defined with the `#[global_allocator]` attribute, to
+-//! be registered as the standard library’s default allocator.
++//! be registered as the standard library鈥檚 default allocator.
+
+ #![no_std]
+
+@@ -11,6 +11,8 @@
+ extern crate log;
+ extern crate alloc;
+
++#[cfg(feature = "minios-fault-injection")]
++pub mod failure;
+ mod page;
+
+ use allocator::{AllocResult, BaseAllocator, BitmapPageAllocator, ByteAllocator, PageAllocator};
+@@ -103,6 +105,10 @@ impl GlobalAllocator {
+     /// memory, it asks the page allocator for more memory and adds it to the
+     /// byte allocator.
+     pub fn alloc(&self, layout: Layout) -> AllocResult<NonNull<u8>> {
++        #[cfg(feature = "minios-fault-injection")]
++        if failure::hit(2) {
++            return Err(allocator::AllocError::NoMemory);
++        }
+         // simple two-level allocator: if no heap memory, allocate from the page allocator.
+         let mut balloc = self.balloc.lock();
+         loop {
+@@ -143,6 +149,10 @@ impl GlobalAllocator {
+     /// `align_pow2` must be a power of 2, and the returned region bound will be
+     /// aligned to it.
+     pub fn alloc_pages(&self, num_pages: usize, align_pow2: usize) -> AllocResult<usize> {
++        #[cfg(feature = "minios-fault-injection")]
++        if failure::hit(1) {
++            return Err(allocator::AllocError::NoMemory);
++        }
+         self.palloc.lock().alloc_pages(num_pages, align_pow2)
+     }
+
+@@ -183,7 +193,7 @@ unsafe impl GlobalAlloc for GlobalAllocator {
+         if let Ok(ptr) = GlobalAllocator::alloc(self, layout) {
+             ptr.as_ptr()
+         } else {
+-            alloc::alloc::handle_alloc_error(layout)
++            core::ptr::null_mut()
+         }
+     }
+
+diff --git a/modules/axhal/linker.lds.S b/modules/axhal/linker.lds.S
+index 2b11d95f..70ab1c37 100644
+--- a/modules/axhal/linker.lds.S
++++ b/modules/axhal/linker.lds.S
+@@ -94,8 +94,12 @@ SECTIONS {
+     linkm2_IRQ : { *(linkm2_IRQ) }
+     linkme_PAGE_FAULT : { *(linkme_PAGE_FAULT) }
+     linkm2_PAGE_FAULT : { *(linkm2_PAGE_FAULT) }
++    linkme_USER_EXCEPTION : { *(linkme_USER_EXCEPTION) }
++    linkm2_USER_EXCEPTION : { *(linkm2_USER_EXCEPTION) }
+     linkme_SYSCALL : { *(linkme_SYSCALL) }
+     linkm2_SYSCALL : { *(linkm2_SYSCALL) }
++    linkme_SYSCALL_FRAME : { *(linkme_SYSCALL_FRAME) }
++    linkm2_SYSCALL_FRAME : { *(linkm2_SYSCALL_FRAME) }
+     axns_resource : { *(axns_resource) }
+ }
+ INSERT AFTER .tbss;
+diff --git a/modules/axmm/src/aspace.rs b/modules/axmm/src/aspace.rs
+index d463393a..50c145a9 100644
+--- a/modules/axmm/src/aspace.rs
++++ b/modules/axmm/src/aspace.rs
+@@ -144,7 +144,10 @@ impl AddrSpace {
+         let area = MemoryArea::new(start, size, flags, Backend::new_alloc(populate));
+         self.areas
+             .map(area, &mut self.pt, false)
+-            .map_err(mapping_err_to_ax_err)?;
++            .map_err(|error| match error {
++                memory_set::MappingError::BadState => AxError::NoMemory,
++                other => mapping_err_to_ax_err(other),
++            })?;
+         Ok(())
+     }
+
+diff --git a/modules/axmm/src/backend/alloc.rs b/modules/axmm/src/backend/alloc.rs
+index cce416ee..d37b8bbf 100644
+--- a/modules/axmm/src/backend/alloc.rs
++++ b/modules/axmm/src/backend/alloc.rs
+@@ -43,12 +43,16 @@ impl Backend {
+         if populate {
+             // allocate all possible physical frames for populated mapping.
+             for addr in PageIter4K::new(start, start + size).unwrap() {
+-                if let Some(frame) = alloc_frame(true) {
+-                    if let Ok(tlb) = pt.map(addr, frame, PageSize::Size4K, flags) {
+-                        tlb.ignore(); // TLB flush on map is unnecessary, as there are no outdated mappings.
+-                    } else {
+-                        return false;
+-                    }
++                let Some(frame) = alloc_frame(true) else {
++                    self.unmap_alloc(start, addr - start, pt, true);
++                    return false;
++                };
++                if let Ok(tlb) = pt.map(addr, frame, PageSize::Size4K, flags) {
++                    tlb.ignore();
++                } else {
++                    dealloc_frame(frame);
++                    self.unmap_alloc(start, addr - start, pt, true);
++                    return false;
+                 }
+             }
+             true
+@@ -98,9 +102,16 @@ impl Backend {
+             // Allocate a physical frame lazily and map it to the fault address.
+             // `vaddr` does not need to be aligned. It will be automatically
+             // aligned during `pt.remap` regardless of the page size.
+-            pt.remap(vaddr, frame, orig_flags)
+-                .map(|(_, tlb)| tlb.flush())
+-                .is_ok()
++            match pt.remap(vaddr, frame, orig_flags) {
++                Ok((_, tlb)) => {
++                    tlb.flush();
++                    true
++                }
++                Err(_) => {
++                    dealloc_frame(frame);
++                    false
++                }
++            }
+         } else {
+             false
+         }
+diff --git a/modules/axtask/Cargo.toml b/modules/axtask/Cargo.toml
+index 138519e0..8c659c34 100644
+--- a/modules/axtask/Cargo.toml
++++ b/modules/axtask/Cargo.toml
+@@ -25,6 +25,7 @@ multitask = [
+     "dep:cpumask",
+ ]
+ irq = []
++uspace = ["axhal/uspace"]
+ tls = ["axhal/tls"]
+ preempt = ["irq", "percpu?/preempt", "kernel_guard/preempt"]
+ smp = ["kspin/smp"]
+diff --git a/modules/axtask/src/api.rs b/modules/axtask/src/api.rs
+index 1e3fdca7..2c4bb167 100644
+--- a/modules/axtask/src/api.rs
++++ b/modules/axtask/src/api.rs
+@@ -15,6 +15,24 @@ pub use crate::wait_queue::WaitQueue;
+
+ /// The reference type of a task.
+ pub type AxTaskRef = Arc<AxTask>;
++/// Non-owning task observation without retaining exited tasks.
++pub type AxTaskWeak = alloc::sync::Weak<AxTask>;
++
++/// Switch the current task's saved and active user page tables together.
++///
++/// # Safety
++/// The new root must retain all live kernel mappings. Its owner must keep it
++/// alive until another root is activated; the old root may be freed afterwards.
++#[cfg(feature = "uspace")]
++pub unsafe fn replace_current_page_table(root: memory_addr::PhysAddr) {
++    let _guard = NoPreemptIrqSave::new();
++    let task = current();
++    unsafe {
++        (*task.ctx_mut_ptr()).set_page_table_root(root);
++        axhal::asm::write_user_page_table(root);
++    }
++    axhal::asm::flush_tlb(None);
++}
+
+ /// The wrapper type for [`cpumask::CpuMask`] with SMP configuration.
+ pub type AxCpuMask = cpumask::CpuMask<{ axconfig::plat::CPU_NUM }>;
+@@ -106,6 +124,11 @@ pub fn spawn_task(task: TaskInner) -> AxTaskRef {
+     task_ref
+ }
+
++/// Publish a fully prepared task exactly once. Scheduler queue growth remains infallible.
++pub fn spawn_prepared(task: AxTaskRef) {
++    select_run_queue::<NoPreemptIrqSave>(&task).add_task(task);
++}
++
+ /// Spawns a new task with the given parameters.
+ ///
+ /// Returns the task reference.
+diff --git a/modules/axtask/src/lib.rs b/modules/axtask/src/lib.rs
+index e22f816a..173a229d 100644
+--- a/modules/axtask/src/lib.rs
++++ b/modules/axtask/src/lib.rs
+@@ -29,6 +29,7 @@
+ #![feature(doc_cfg)]
+ #![feature(doc_auto_cfg)]
+ #![feature(linkage)]
++#![feature(allocator_api)]
+
+ #[cfg(test)]
+ mod tests;
+diff --git a/modules/axtask/src/task.rs b/modules/axtask/src/task.rs
+index 1a292621..5bef2cae 100644
+--- a/modules/axtask/src/task.rs
++++ b/modules/axtask/src/task.rs
+@@ -7,7 +7,7 @@ use core::{alloc::Layout, cell::UnsafeCell, fmt, ptr::NonNull};
+ use core::sync::atomic::AtomicUsize;
+
+ use kspin::SpinNoIrq;
+-use memory_addr::{VirtAddr, align_up_4k};
++use memory_addr::VirtAddr;
+
+ use axhal::context::TaskContext;
+ #[cfg(feature = "tls")]
+@@ -42,7 +42,7 @@ pub struct TaskInner {
+     is_idle: bool,
+     is_init: bool,
+
+-    entry: Option<*mut dyn FnOnce()>,
++    entry: UnsafeCell<Option<*mut dyn FnOnce()>>,
+     state: AtomicU8,
+
+     /// CPU affinity mask.
+@@ -108,25 +108,44 @@ unsafe impl Sync for TaskInner {}
+ impl TaskInner {
+     /// Create a new task with the given entry function and stack size.
+     pub fn new<F>(entry: F, name: String, stack_size: usize) -> Self
++    where
++        F: FnOnce() + Send + 'static,
++    {
++        Self::try_new(entry, name, stack_size).expect("task allocation failed")
++    }
++
++    /// Prepare a task without aborting on stack/entry allocation failure.
++    /// TLS storage remains an infallible upstream path when that feature is enabled.
++    pub fn try_new<F>(entry: F, name: String, stack_size: usize) -> Option<Self>
+     where
+         F: FnOnce() + Send + 'static,
+     {
+         let mut t = Self::new_common(TaskId::new(), name);
+         debug!("new task: {}", t.id_name());
+-        let kstack = TaskStack::alloc(align_up_4k(stack_size));
++        let size = stack_size.checked_add(4095)? & !4095;
++        if size == 0 {
++            return None;
++        }
++        let kstack = TaskStack::try_alloc(size)?;
+
+         #[cfg(feature = "tls")]
+         let tls = VirtAddr::from(t.tls.tls_ptr() as usize);
+         #[cfg(not(feature = "tls"))]
+         let tls = VirtAddr::from(0);
+
+-        t.entry = Some(Box::into_raw(Box::new(entry)));
++        let entry: Box<dyn FnOnce()> = Box::try_new(entry).ok()?;
++        *t.entry.get_mut() = Some(Box::into_raw(entry));
+         t.ctx_mut().init(task_entry as usize, kstack.top(), tls);
+         t.kstack = Some(kstack);
+         if t.name == "idle" {
+             t.is_idle = true;
+         }
+-        t
++        Some(t)
++    }
++
++    /// Whether this task is actually blocked in the scheduler.
++    pub fn is_blocked(&self) -> bool {
++        self.state() == TaskState::Blocked
+     }
+
+     /// Gets the ID of the task.
+@@ -219,7 +238,7 @@ impl TaskInner {
+             name,
+             is_idle: false,
+             is_init: false,
+-            entry: None,
++            entry: UnsafeCell::new(None),
+             state: AtomicU8::new(TaskState::Ready as u8),
+             // By default, the task is allowed to run on all CPUs.
+             cpumask: SpinNoIrq::new(AxCpuMask::full()),
+@@ -261,6 +280,11 @@ impl TaskInner {
+         t
+     }
+
++    /// Allocate the scheduler wrapper before publishing the task.
++    pub fn try_into_arc(self) -> Option<AxTaskRef> {
++        Arc::try_new(AxTask::new(self)).ok()
++    }
++
+     pub(crate) fn into_arc(self) -> AxTaskRef {
+         Arc::new(AxTask::new(self))
+     }
+@@ -431,6 +455,11 @@ impl fmt::Debug for TaskInner {
+ impl Drop for TaskInner {
+     fn drop(&mut self) {
+         debug!("task drop: {}", self.id_name());
++        if let Some(entry) = self.entry.get_mut().take() {
++            unsafe {
++                drop(Box::from_raw(entry));
++            }
++        }
+     }
+ }
+
+@@ -440,12 +469,12 @@ struct TaskStack {
+ }
+
+ impl TaskStack {
+-    pub fn alloc(size: usize) -> Self {
+-        let layout = Layout::from_size_align(size, 16).unwrap();
+-        Self {
+-            ptr: NonNull::new(unsafe { alloc::alloc::alloc(layout) }).unwrap(),
++    pub fn try_alloc(size: usize) -> Option<Self> {
++        let layout = Layout::from_size_align(size, 16).ok()?;
++        Some(Self {
++            ptr: NonNull::new(unsafe { alloc::alloc::alloc(layout) })?,
+             layout,
+-        }
++        })
+     }
+
+     pub const fn top(&self) -> VirtAddr {
+@@ -530,7 +559,7 @@ extern "C" fn task_entry() -> ! {
+     #[cfg(feature = "irq")]
+     axhal::asm::enable_irqs();
+     let task = crate::current();
+-    if let Some(entry) = task.entry {
++    if let Some(entry) = unsafe { (*task.entry.get()).take() } {
+         unsafe { Box::from_raw(entry)() };
+     }
+     crate::exit(0);
+diff --git a/modules/axtask/src/task_ext.rs b/modules/axtask/src/task_ext.rs
+index 9499f4b8..6c74edd1 100644
+--- a/modules/axtask/src/task_ext.rs
++++ b/modules/axtask/src/task_ext.rs
+@@ -92,7 +92,9 @@ impl AxTaskExt {
+         }
+         if data_size > 0 {
+             let ptr = self.ptr as *mut T;
+-            assert!(!ptr.is_null());
++            if ptr.is_null() {
++                return None;
++            }
+             unsafe {
+                 ptr.write(data);
+                 Some(&mut *ptr)
+diff --git a/modules/axalloc/src/failure.rs b/modules/axalloc/src/failure.rs
+new file mode 100644
+--- /dev/null
++++ b/modules/axalloc/src/failure.rs
+@@ -0,0 +1,53 @@
++//! Single-shot, task-scoped allocation failures for target validation only.
++use kspin::SpinNoIrq;
++struct State {
++    kind: usize,
++    nth: usize,
++    attempts: usize,
++    triggered: bool,
++    owner: usize,
++    current: fn() -> usize,
++}
++static STATE: SpinNoIrq<State> = SpinNoIrq::new(State {
++    kind: 0,
++    nth: 0,
++    attempts: 0,
++    triggered: false,
++    owner: 0,
++    current: || 0,
++});
++/// Arm one task's allocation window. Caller must not nest windows.
++pub fn arm(kind: usize, nth: usize, current: fn() -> usize) {
++    let mut state = STATE.lock();
++    assert_eq!(state.kind, 0);
++    assert!(matches!(kind, 1 | 2) && nth != 0);
++    *state = State {
++        kind,
++        nth,
++        attempts: 0,
++        triggered: false,
++        owner: current(),
++        current,
++    };
++}
++/// Clear the window and report actual attempts and whether it fired.
++pub fn finish() -> (usize, bool) {
++    let mut state = STATE.lock();
++    let result = (state.attempts, state.triggered);
++    state.kind = 0;
++    result
++}
++/// True only on the requested allocation of the selected task.
++pub(crate) fn hit(kind: usize) -> bool {
++    let mut state = STATE.lock();
++    if state.kind != kind || (state.current)() != state.owner {
++        return false;
++    }
++    state.attempts += 1;
++    if state.attempts == state.nth {
++        state.triggered = true;
++        true
++    } else {
++        false
++    }
++}

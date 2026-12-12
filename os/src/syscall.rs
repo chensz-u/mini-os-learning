@@ -70,12 +70,11 @@ unsafe fn dispatch_inner(id: usize, args: [usize; 3]) -> isize {
                     crate::fs::rmdir_at(&cwd, path, |inode| crate::task::cwd_users(inode) != 0)
                         .map_or_else(|error| error, |_| 0)
                 }
-                _ => match crate::fs::resolve(&cwd, path) {
-                    Ok(inode) if inode.is_dir() => {
+                _ => match crate::fs::resolve_dir(&cwd, path) {
+                    Ok(inode) => {
                         TASKS[CURRENT].cwd = Some(inode);
                         0
                     }
-                    Ok(_) => ENOTDIR,
                     Err(error) => error,
                 },
             }
@@ -441,7 +440,7 @@ unsafe fn dispatch_inner(id: usize, args: [usize; 3]) -> isize {
             drop(entry);
             crate::fs::prune();
             if file {
-                crate::fs::sync();
+                return crate::fs::try_sync().map_or_else(|error| error, |_| 0);
             }
             0
         }

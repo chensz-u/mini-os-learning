@@ -39,6 +39,7 @@ pub const ENOENT: isize = -2;
 pub const EBADF: isize = -9;
 pub const EAGAIN: isize = -11;
 pub const ENOSPC: isize = -28;
+pub const EROFS: isize = -30;
 pub const ENOMEM: isize = -12;
 pub const EMFILE: isize = -24;
 pub const ENFILE: isize = -23;
@@ -125,6 +126,7 @@ pub fn errno_name(error: isize) -> &'static str {
         ENFILE => "ENFILE",
         EPIPE => "EPIPE",
         ENOSPC => "ENOSPC",
+        EROFS => "EROFS",
         ENOSYS => "ENOSYS",
         _ => "UNKNOWN",
     }
@@ -139,6 +141,8 @@ pub const RMDIR: usize = 1012;
 pub const CHDIR: usize = 1013;
 pub const GETCWD: usize = 1014;
 pub const READDIRAT: usize = 1015;
+/// Like READ, but a nonempty request on a console input waits for a byte.
+pub const READ_WAIT: usize = 1016;
 pub const DIRECTORY_ABI_VERSION: usize = 1;
 pub const PATH_MAX: usize = 255;
 pub const NAME_MAX: usize = 27;
@@ -218,6 +222,7 @@ mod directory_tests {
             (-17, "EEXIST"),
             (-20, "ENOTDIR"),
             (-21, "EISDIR"),
+            (-30, "EROFS"),
             (-34, "ERANGE"),
             (-36, "ENAMETOOLONG"),
             (-39, "ENOTEMPTY"),

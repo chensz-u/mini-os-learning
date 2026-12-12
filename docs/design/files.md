@@ -1,6 +1,6 @@
 # M3 块设备、文件和描述符设计
 
-本页保留 v0.4 文件接口的历史描述，当前目录、删除/统计与统一fd演进见[目录设计](directory-path-cwd.md)、[删除与统计设计](file-unlink-statfs.md)和[管道设计](pipe-and-shell.md)。以下历史章节描述 v0.4 文件接口；原 M3 快照为 `v0.3.0`，v0.4 增加目录查询和保留数据的应用更新。源码入口为 [fs.rs](../../os/src/fs.rs)、[syscall.rs](../../os/src/syscall.rs)、[fs-pack](../../tools/fs-pack/src/main.rs)、[fs_image.py](../../scripts/fs_image.py)，上游复用范围见 [THIRD_PARTY](../../THIRD_PARTY.md)和 [easy-fs 接入记录](../../easy-fs/UPSTREAM.md)。
+本页保留 v0.4 文件接口的历史描述，当前目录、删除/统计与统一fd演进见[目录设计](directory-path-cwd.md)、[删除与统计设计](file-unlink-statfs.md)和[管道设计](pipe-and-shell.md)。以下历史章节描述 v0.4 文件接口；原 M3 快照为 `v0.3.0`，v0.4 增加目录查询和保留数据的应用更新。源码入口为 [现有共享文件实现](../../vfs/src/lib.rs)、[原内核适配](../../os/src/fs.rs)、[syscall.rs](../../os/src/syscall.rs)、[fs-pack](../../tools/fs-pack/src/main.rs)、[fs_image.py](../../scripts/fs_image.py)，上游复用范围见 [THIRD_PARTY](../../THIRD_PARTY.md)和 [easy-fs 接入记录](../../easy-fs/UPSTREAM.md)。
 
 ## 从宿主映像到文件
 

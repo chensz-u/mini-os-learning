@@ -1,6 +1,6 @@
 # 离线镜像结构检查
 
-MiniOS 的 `fs-pack` 可只读检查当前固定 32 MiB easy-fs 格式：
+MiniOS 的 `fs-pack` 可只读检查固定的 32 MiB easy-fs 镜像，也可检查已完成恢复的 34 MiB [日志盘](storage-journal.md)。两种布局使用相同命令。
 
 ```sh
 cargo run --locked -p fs-pack --release -- /path/to/stopped-image.img --check
@@ -78,6 +78,6 @@ cargo test --locked -p fs-pack --test update -- --test-threads=1
 结构一致不等于文件内容正确，普通数据位翻转没有校验和就不会被识别。
 检查器不是全局配额验证器，更新工具继续单独检查 MiniOS 的应用/目录配额。
 已删除但仍打开的文件若在异常关机时遗留，会被报告为不可达 inode；工具不会猜测并回收它。
-没有日志或恢复协议，本轮不宣称突然断电原子性、自动修复、设备 I/O 全面恢复或内核能安全挂载任意坏盘。
+普通盘没有日志。日志盘须先通过卷头和干净状态检查，检查器直接拒绝存在待重放事务或遗留孤儿的卷。离线工具只向[共享日志解码器](../../easy-fs/src/journal.rs)提供扇区读取函数。它会区分已提交的扇区、失去进程引用的 inode 和损坏的记录。重放和回收由 ArceOS 的可写挂载处理。
 
-本轮实际证据见[开发记录](../iterations/2026-10-22-fs-image-check.md)。
+原始 32 MiB 检查器的证据见[开发记录](../iterations/2026-10-22-fs-image-check.md)。

@@ -72,9 +72,20 @@ pub extern "C" fn main(_: usize, _: usize) -> i32 {
     let mut len = 0;
     let mut overflow = false;
     let mut escape = 0u8;
+    let mut can_block = true;
     loop {
         let mut byte = [0u8; 1];
-        let count = read(0, &mut byte);
+        let count = if can_block {
+            let result = read_wait(0, &mut byte);
+            if result == ENOSYS {
+                can_block = false;
+                read(0, &mut byte)
+            } else {
+                result
+            }
+        } else {
+            read(0, &mut byte)
+        };
         if count == 0 {
             yield_now();
             continue;

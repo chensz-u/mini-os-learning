@@ -1,0 +1,47 @@
+[package]
+name = "minios-arceos"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[features]
+user-shell = []
+disk-shell = ["user-shell", "dep:axdriver", "dep:easy-fs", "dep:mini-vfs"]
+disk-io-audit = ["disk-shell"]
+kernel-trap-audit = []
+allocation-audit = ["axalloc/minios-fault-injection"]
+eager-fork = []
+
+[dependencies]
+axdriver = { path = "../../third_party/arceos/modules/axdriver", default-features = false, features = ["bus-mmio", "virtio-blk"], optional = true }
+easy-fs = { path = "../../easy-fs", optional = true }
+mini-vfs = { path = "../../vfs", optional = true }
+axcpu = { version = "0.2.2", features = ["uspace"] }
+axstd = { path = "../../third_party/arceos/ulib/axstd", features = ["alloc", "paging", "multitask", "irq", "sched-rr"] }
+learning-core = { path = "../../learning-core" }
+mini-abi = { path = "../../abi" }
+axhal = { path = "../../third_party/arceos/modules/axhal", features = ["uspace"] }
+axmm = { path = "../../third_party/arceos/modules/axmm" }
+axtask = { path = "../../third_party/arceos/modules/axtask", features = ["uspace"] }
+axalloc = { path = "../../third_party/arceos/modules/axalloc" }
+axerrno = "0.1"
+memory_addr = "0.4"
+linkme = "0.3.33"
+kernel_guard = "0.1"
+kspin = "0.1"
+
+[build-dependencies]
+mini-abi = { path = "../../abi" }
+
+[profile.release]
+lto = true
+panic = "abort"
+
+[patch.crates-io]
+axcpu = { path = "vendor/axcpu" }
+axplat-riscv64-qemu-virt = { path = "vendor/axplat-riscv64-qemu-virt" }
+
+[patch."https://github.com/arceos-org/axdriver_crates.git"]
+axdriver_virtio = { path = "vendor/axdriver_virtio" }
