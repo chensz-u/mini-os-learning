@@ -1,0 +1,36 @@
+--- a/user/src/bin/vmstat/relay.rs
++++ b/user/src/bin/vmstat/relay.rs
+@@ -19,6 +19,5 @@
+     fn publish(&self, phase: u32, value: u32) -> Result<(), isize> {
+-        // An acquire load that observes this phase must also see the payload.
+-        self.payload.store(value, Ordering::Relaxed);
+-        self.phase.store(phase, Ordering::Release);
+-        check(wake_word(self.address(), 1))
++        // L21: publish the payload and phase, then wake one receiver.
++        let _ = (phase, value);
++        Err(ENOSYS)
+     }
+@@ -26,20 +25,5 @@
+     fn receive(&self, wanted: u32) -> Result<u32, isize> {
+-        loop {
+-            let seen = self.phase.load(Ordering::Acquire);
+-            if seen == wanted {
+-                return Ok(self.payload.load(Ordering::Relaxed));
+-            }
+-            // The single outstanding request permits exactly one phase of lag.
+-            if seen != wanted - 1 {
+-                return Err(EIO);
+-            }
+-            match wait_word(self.address(), seen) {
+-                0 | EAGAIN => continue,
+-                // The last reply can be published just before the peer exits.
+-                EPIPE if self.phase.load(Ordering::Acquire) == wanted => {
+-                    return Ok(self.payload.load(Ordering::Relaxed));
+-                }
+-                error => return Err(error),
+-            }
+-        }
++        // L21: check the phase before sleeping and after every return.
++        let _ = wanted;
++        Err(ENOSYS)
+     }

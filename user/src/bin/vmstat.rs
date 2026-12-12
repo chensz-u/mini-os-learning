@@ -2,6 +2,9 @@
 #![no_main]
 use mini_user::*;
 
+#[path = "vmstat/relay.rs"]
+mod relay;
+
 const PAGE: usize = 4096;
 
 fn report_map(path: Option<&str>) -> Result<i32, isize> {
@@ -184,8 +187,12 @@ pub extern "C" fn main(argc: usize, argv: usize) -> i32 {
             ("map", 2) => report_map(None),
             ("map", 3) if name.is_some() => report_map(name),
             ("share", 2) => report_share(),
+            ("relay", 2) => relay::run(),
             _ => {
-                println_to(2, format_args!("usage: vmstat [map [FILE] | share]"));
+                println_to(
+                    2,
+                    format_args!("usage: vmstat [map [FILE] | share | relay]"),
+                );
                 return 2;
             }
         };

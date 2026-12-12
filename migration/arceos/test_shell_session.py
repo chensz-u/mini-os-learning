@@ -40,6 +40,20 @@ class ShellSession(unittest.TestCase):
             with self.subTest(log=bad), self.assertRaises(AssertionError):
                 verify(bad, commands)
 
+    def test_mailbox_result_follows_the_final_reply(self):
+        commands = ['vmstat relay', 'shutdown']
+        result = 'vmstat relay rounds=32 phase=64 sum=11440 released=1'
+        writer = ('MINIOS ARCEOS process fork parent=12 child=24 mode=cow\n'
+                  'MINIOS ARCEOS process exit pid=24 status=64\n'
+                  'MINIOS ARCEOS process waited parent=12 child=24 status=64')
+        log = TRANSCRIPT.replace('sum 19 23', commands[0]).replace('argc=3', 'argc=2')
+        log = log.replace('sum=42', writer + '\n' + result)
+        verify(log, commands)
+        for old, new in [('phase=64', 'phase=63'), ('sum=11440', 'sum=11439'),
+                         ('status=64', 'status=42'), ('parent=12 child=24', 'parent=9 child=24')]:
+            with self.subTest(old=old), self.assertRaises(AssertionError):
+                verify(log.replace(old, new), commands)
+
     def test_requires_fork_exec_exit_wait_for_the_same_child(self):
         for old, new in [
             ('fork parent=9', 'fork parent=7'), ('exec committed pid=12', 'exec committed pid=2'),
