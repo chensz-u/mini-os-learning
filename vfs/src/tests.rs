@@ -1,0 +1,377 @@
+use super::*;
+use alloc::vec;
+use easy_fs::BLOCK_SZ;
+static TEST_LOCK: Mutex<()> = Mutex::new(());
+
+struct MemoryDisk(Mutex<alloc::vec::Vec<u8>>);
+impl BlockDevice for MemoryDisk {
+    fn read_block(&self, id: usize, bytes: &mut [u8]) {
+        bytes.copy_from_slice(&self.0.lock()[id * BLOCK_SZ..(id + 1) * BLOCK_SZ]);
+    }
+    fn write_block(&self, id: usize, bytes: &[u8]) {
+        self.0.lock()[id * BLOCK_SZ..(id + 1) * BLOCK_SZ].copy_from_slice(bytes);
+    }
+}
+
+struct ReadFault {
+    disk: Arc<dyn BlockDevice>,
+    after: Mutex<Option<usize>>,
+}
+impl BlockDevice for ReadFault {
+    fn read_block(&self, id: usize, bytes: &mut [u8]) {
+        self.disk.read_block(id, bytes);
+    }
+    fn try_read_block(&self, id: usize, bytes: &mut [u8]) -> Result<(), FsError> {
+        let mut after = self.after.lock();
+        if let Some(left) = *after {
+            *after = left.checked_sub(1);
+            if left == 0 {
+                bytes.fill(0xe5);
+                return Err(FsError::Io);
+            }
+        }
+        self.read_block(id, bytes);
+        Ok(())
+    }
+    fn write_block(&self, id: usize, bytes: &[u8]) {
+        self.disk.write_block(id, bytes);
+    }
+}
+
+#[test]
+fn failed_mount_keeps_the_previous_root_and_can_retry() {
+    let _serial = TEST_LOCK.lock();
+    let disk: Arc<dyn BlockDevice> = Arc::new(MemoryDisk(Mutex::new(vec![0; BLOCKS * BLOCK_SZ])));
+    let fs = EasyFileSystem::create(disk.clone(), BLOCKS as u32, 1);
+    EasyFileSystem::root_inode(&fs)
+        .create_checked("visible")
+        .unwrap();
+    try_sync().unwrap();
+    assert!(try_mount(disk.clone()).is_ok());
+    // A cold non-empty root must read the superblock, root inode and directory.
+    for after in 0..3 {
+        let previous = root();
+        let fault = Arc::new(ReadFault {
+            disk: disk.clone(),
+            after: Mutex::new(Some(after)),
+        });
+        assert_eq!(
+            try_mount(fault.clone()),
+            Err(mini_abi::EIO),
+            "after={after}"
+        );
+        assert_eq!(*fault.after.lock(), None);
+        assert!(Arc::ptr_eq(&root(), &previous));
+        assert!(try_mount(fault).is_ok());
+        assert!(open("visible", 0).is_ok());
+    }
+}
+
+#[test]
+fn failed_sector_never_reaches_copyout_or_advances_the_cursor() {
+    let _serial = TEST_LOCK.lock();
+    let disk: Arc<dyn BlockDevice> = Arc::new(MemoryDisk(Mutex::new(vec![0; BLOCKS * BLOCK_SZ])));
+    let fs = EasyFileSystem::create(disk.clone(), BLOCKS as u32, 1);
+    let inode = EasyFileSystem::root_inode(&fs)
+        .create_checked("data")
+        .unwrap();
+    let mut data = vec![0; 158 * BLOCK_SZ];
+    for (i, block) in data.chunks_mut(BLOCK_SZ).enumerate() {
+        block.fill(i as u8);
+    }
+    inode.try_write_at(0, &data).unwrap();
+    try_sync().unwrap();
+    // New device identities give each attempt a cold data/index cache.
+    // Exercise each level plus failure after copying the first sector.
+    for (first, levels) in [(0, 0), (28, 1), (156, 2)] {
+        for after in 0..=levels + 1 {
+            let fault = Arc::new(ReadFault {
+                disk: disk.clone(),
+                after: Mutex::new(None),
+            });
+            assert!(try_mount(fault.clone()).is_ok());
+            let mut file = open("data", 0).unwrap();
+            let offset = first * BLOCK_SZ;
+            file.offset = offset;
+            let mut scratch = [0; BLOCK_SZ + 1];
+            *fault.after.lock() = Some(after);
+            let mut delivered = false;
+            let result = file.read_with(&mut scratch, |_| {
+                delivered = true;
+                Ok(())
+            });
+            assert_eq!(result, Err(mini_abi::EIO), "first={first} after={after}");
+            assert_eq!(*fault.after.lock(), None);
+            assert!(!delivered);
+            assert_eq!(file.offset, offset);
+            assert_eq!(file.read(&mut scratch), Ok(scratch.len()));
+            assert_eq!(scratch, data[offset..offset + scratch.len()]);
+            assert_eq!(file.offset, offset + scratch.len());
+        }
+    }
+}
+
+struct WriteFault {
+    disk: Arc<dyn BlockDevice>,
+    failed: AtomicBool,
+}
+impl BlockDevice for WriteFault {
+    fn read_block(&self, id: usize, bytes: &mut [u8]) {
+        self.disk.read_block(id, bytes);
+    }
+    fn write_block(&self, id: usize, bytes: &[u8]) {
+        self.disk.write_block(id, bytes);
+    }
+    fn try_write_block(&self, id: usize, bytes: &[u8]) -> Result<(), FsError> {
+        if self.failed.load(Ordering::Relaxed) {
+            return Err(FsError::Io);
+        }
+        self.write_block(id, bytes);
+        Ok(())
+    }
+}
+
+#[test]
+fn writeback_error_preserves_cursor_and_detached_inode_ownership() {
+    let _serial = TEST_LOCK.lock();
+    let disk: Arc<dyn BlockDevice> = Arc::new(MemoryDisk(Mutex::new(vec![0; BLOCKS * BLOCK_SZ])));
+    EasyFileSystem::create(disk.clone(), BLOCKS as u32, 1);
+    let fault = Arc::new(WriteFault {
+        disk: disk.clone(),
+        failed: AtomicBool::new(false),
+    });
+    assert!(try_mount(fault.clone()).is_ok());
+    // Warm the reusable root directory entry before comparing space.
+    drop(open("warm", 1 | CREATE).unwrap());
+    unlink("warm").unwrap();
+    let baseline = statfs(0).unwrap();
+    let mut file = open("data", 2 | CREATE).unwrap();
+    assert_eq!(file.write(b"abc"), Ok(3));
+    fault.failed.store(true, Ordering::Relaxed);
+    assert_eq!(file.write(b"d"), Err(mini_abi::EIO));
+    assert_eq!(file.offset, 3);
+    assert_eq!(try_sync(), Err(mini_abi::EIO));
+    fault.failed.store(false, Ordering::Relaxed);
+    try_sync().unwrap();
+    drop(file);
+    assert!(try_mount(Arc::new(ReadOnlyDisk(disk.clone()))).is_ok());
+    let mut data = [0; 4];
+    assert_eq!(open("data", 0).unwrap().read(&mut data), Ok(4));
+    assert_eq!(data, *b"abcd");
+
+    assert!(try_mount(fault.clone()).is_ok());
+    let file = open("data", 0).unwrap();
+    fault.failed.store(true, Ordering::Relaxed);
+    assert_eq!(unlink("data"), Err(mini_abi::EIO));
+    assert!(file.object.unlinked.load(Ordering::Relaxed));
+    assert_eq!(check_close(), Ok(()));
+    drop(file);
+    fault.failed.store(false, Ordering::Relaxed);
+    assert_eq!(check_close(), Err(mini_abi::EIO));
+    assert_eq!(check_close(), Ok(()));
+    try_sync().unwrap();
+    assert!(try_mount(disk).is_ok());
+    assert!(matches!(open("data", 0), Err(mini_abi::ENOENT)));
+    assert_eq!(statfs(0).unwrap(), baseline);
+}
+
+#[test]
+fn interrupted_clear_aborts_only_the_affected_mount() {
+    let _serial = TEST_LOCK.lock();
+    let disk: Arc<dyn BlockDevice> = Arc::new(MemoryDisk(Mutex::new(vec![0; BLOCKS * BLOCK_SZ])));
+    EasyFileSystem::create(disk.clone(), BLOCKS as u32, 1);
+    let fault = Arc::new(WriteFault {
+        disk: disk.clone(),
+        failed: AtomicBool::new(false),
+    });
+    assert!(try_mount(fault.clone()).is_ok());
+    let mut file = open("large", CREATE | 2).unwrap();
+    let data = [73; 40 * BLOCK_SZ];
+    file.write(&data).unwrap();
+    let mounted = root();
+    fault.failed.store(true, Ordering::Relaxed);
+    assert!(matches!(open("large", TRUNCATE | 1), Err(mini_abi::EIO)));
+    fault.failed.store(false, Ordering::Relaxed);
+    assert!(mounted.aborted());
+    assert_eq!(try_sync(), Err(mini_abi::EIO));
+    assert!(matches!(open("large", 0), Err(mini_abi::EIO)));
+    assert_eq!(file.write(b"x"), Err(mini_abi::EIO));
+    assert_eq!(file.read(&mut [0; 1]), Err(mini_abi::EIO));
+    assert_eq!(statfs(1), Err(mini_abi::EIO));
+    drop(file);
+    // This fixture failed the *first* device write. A fresh mount sees
+    // the pre-test bytes. Later failures need not preserve the disk.
+    assert!(try_mount(disk).is_ok());
+    let mut bytes = [0; 40 * BLOCK_SZ];
+    open("large", 0).unwrap().read(&mut bytes).unwrap();
+    assert_eq!(bytes, data);
+    assert!(mounted.aborted());
+    assert!(!root().aborted());
+}
+
+struct ReadOnlyDisk(Arc<dyn BlockDevice>);
+impl BlockDevice for ReadOnlyDisk {
+    fn read_only(&self) -> bool {
+        true
+    }
+    fn read_block(&self, id: usize, bytes: &mut [u8]) {
+        self.0.read_block(id, bytes)
+    }
+    fn write_block(&self, _: usize, _: &[u8]) {
+        panic!("read-only operation reached device write");
+    }
+}
+
+#[test]
+fn read_only_mount_rejects_mutations_before_cache_or_handle_changes() {
+    let _serial = TEST_LOCK.lock();
+    let disk: Arc<dyn BlockDevice> = Arc::new(MemoryDisk(Mutex::new(vec![0; 32 * 1024 * 1024])));
+    let fs = EasyFileSystem::create(disk.clone(), BLOCKS as u32, 1);
+    let seed = EasyFileSystem::root_inode(&fs);
+    seed.mkdir_checked("empty").unwrap();
+    seed.create_checked("note")
+        .unwrap()
+        .try_write_at(0, b"abc")
+        .unwrap();
+    try_sync().unwrap();
+    assert!(try_mount(Arc::new(ReadOnlyDisk(disk.clone()))).is_ok());
+    let cwd = root();
+    let before = statfs(0).unwrap();
+    let mut file = open("note", CREATE).unwrap();
+    for flags in [1, 2, 1 | TRUNCATE, 2 | APPEND, 1 | CREATE | TRUNCATE] {
+        assert!(matches!(open("note", flags), Err(-30)), "flags={flags}");
+    }
+    assert!(matches!(open("new", CREATE), Err(-30)));
+    assert!(matches!(open("new", 1), Err(mini_abi::ENOENT)));
+    assert!(matches!(open("note", TRUNCATE), Err(mini_abi::EINVAL)));
+    assert_eq!(mkdir_at(&cwd, "empty/new"), Err(-30));
+    assert_eq!(rmdir_at(&cwd, "empty", |_| false), Err(-30));
+    assert_eq!(unlink_at(&cwd, "note"), Err(-30));
+    assert_eq!(file.write(b"x"), Err(mini_abi::EBADF));
+    let mut data = [0; 3];
+    assert_eq!(file.read(&mut data), Ok(3));
+    assert_eq!(data, *b"abc");
+    drop(file);
+    try_sync().unwrap();
+    assert_eq!(statfs(0).unwrap(), before);
+    assert!(try_mount(disk).is_ok());
+    assert_eq!(open("note", 1 | APPEND).unwrap().write(b"d"), Ok(1));
+}
+
+#[test]
+fn file_access_modes_validation_eof_and_growth_limits() {
+    let _serial = TEST_LOCK.lock();
+    let disk: Arc<dyn BlockDevice> = Arc::new(MemoryDisk(Mutex::new(vec![0; 32 * 1024 * 1024])));
+    let filesystem = EasyFileSystem::create(disk, 65536, 1);
+    *ROOT.lock() = Some(Arc::new(EasyFileSystem::root_inode(&filesystem)));
+    assert!(matches!(open("note.txt", 0), Err(mini_abi::ENOENT)));
+    assert!(matches!(open("../bad", 512), Err(mini_abi::EINVAL)));
+    assert!(matches!(open("bad", 3), Err(mini_abi::EINVAL)));
+    assert!(matches!(open("bad", 4096), Err(mini_abi::EINVAL)));
+    assert!(matches!(open("bad", 1024), Err(mini_abi::EINVAL)));
+    let mut file = open("note.txt", 512 | 2).expect("create read/write file");
+    assert_eq!(file.write(b"persistent note"), Ok(15));
+    let mut read_only = open("note.txt", 0).unwrap();
+    assert_eq!(read_only.write(b"bad"), Err(mini_abi::EBADF));
+    let mut bytes = [0; 32];
+    assert_eq!(
+        read_only.read_with(&mut bytes, |data| {
+            assert_eq!(data, b"persistent note");
+            Err(mini_abi::ENOMEM)
+        }),
+        Err(mini_abi::ENOMEM)
+    );
+    assert_eq!(read_only.offset, 0);
+    assert_eq!(read_only.read(&mut bytes), Ok(15));
+    assert_eq!(&bytes[..15], b"persistent note");
+    assert_eq!(read_only.read(&mut bytes), Ok(0));
+    let mut write_only = open("note.txt", 1).unwrap();
+    assert_eq!(write_only.read(&mut bytes), Err(mini_abi::EBADF));
+    file.offset = 1024 * 1024;
+    assert_eq!(file.write(b"x"), Err(-28));
+    file.offset = usize::MAX;
+    assert_eq!(file.write(b"x"), Err(mini_abi::EINVAL));
+    let _truncated = open("note.txt", 1 | 1024).unwrap();
+    let mut empty = open("note.txt", 0).unwrap();
+    assert_eq!(empty.read(&mut bytes), Ok(0));
+
+    // Independent wrappers must retain one inode identity after detach.
+    drop((file, read_only, write_only, _truncated, empty));
+    prune();
+    let baseline = statfs(0).unwrap();
+    let mut old = open("held", CREATE | 2).unwrap();
+    old.write(b"old").unwrap();
+    let mut second = open("held", 0).unwrap();
+    let old_id = old.object.inode.inode_id();
+    unlink("held").unwrap();
+    let held = statfs(2).unwrap();
+    assert_eq!(held.logical_bytes, baseline.logical_bytes + 3);
+    assert_eq!(held.unlinked_files, 1);
+    assert_eq!(held.open_descriptions, 2);
+    let mut new = open("held", CREATE | 2).unwrap();
+    assert_ne!(new.object.inode.inode_id(), old_id);
+    new.write(b"NEW").unwrap();
+    assert_eq!(second.read(&mut bytes), Ok(3));
+    assert_eq!(&bytes[..3], b"old");
+    drop(old);
+    assert_eq!(statfs(2).unwrap().unlinked_files, 1);
+    drop(second);
+    prune();
+    assert_eq!(statfs(1).unwrap().unlinked_files, 0);
+    assert_eq!(statfs(1).unwrap().logical_bytes, baseline.logical_bytes + 3);
+    drop(new);
+    unlink("held").unwrap();
+    assert_eq!(statfs(0).unwrap(), baseline);
+}
+
+#[test]
+fn real_components_cwd_parent_and_full_tree_quota_accounting() {
+    let _serial = TEST_LOCK.lock();
+    let disk: Arc<dyn BlockDevice> = Arc::new(MemoryDisk(Mutex::new(vec![0; 32 * 1024 * 1024])));
+    let fs = EasyFileSystem::create(disk, 65536, 1);
+    *ROOT.lock() = Some(Arc::new(EasyFileSystem::root_inode(&fs)));
+    let root = root();
+    mkdir_at(&root, "a").unwrap();
+    mkdir_at(&root, "a/b").unwrap();
+    let a = resolve(&root, "a").unwrap();
+    let b = resolve(&root, "a/b").unwrap();
+    assert_eq!(resolve(&b, "..//./").unwrap().inode_id(), a.inode_id());
+    assert_eq!(resolve(&root, "../../").unwrap().inode_id(), 0);
+    let mut name = [0; 255];
+    let len = cwd_path(&b, &mut name).unwrap();
+    assert_eq!(&name[..len], b"/a/b");
+    let mut file = open_at(&a, "file", CREATE | 2).unwrap();
+    file.write(b"old").unwrap();
+    for (path, errno) in [
+        ("missing/../file", mini_abi::ENOENT),
+        ("file/../file", mini_abi::ENOTDIR),
+        ("file/child", mini_abi::ENOTDIR),
+        ("file/", mini_abi::ENOTDIR),
+    ] {
+        assert!(matches!(open_at(&a,path,0),Err(e) if e==errno));
+    }
+    assert!(matches!(
+        open_at(&root, "a", TRUNCATE | 1),
+        Err(mini_abi::EISDIR)
+    ));
+    assert_eq!(mkdir_at(&a, "file/"), Err(mini_abi::ENOTDIR));
+    assert_eq!(tree_usage(&root), Ok((3, 3)));
+    assert_eq!(statfs(1).unwrap().visible_files, 0);
+    unlink_at(&root, "/a/file").unwrap();
+    assert_eq!(statfs(1).unwrap().logical_bytes, 3);
+    assert_eq!(
+        rmdir_at(&a, "b", |id| id == b.inode_id()),
+        Err(mini_abi::EBUSY)
+    );
+    rmdir_at(&a, "b", |_| false).unwrap();
+    let mut replacement = open_at(&a, "file", CREATE | 2).unwrap();
+    replacement.write(b"new").unwrap();
+    assert_eq!(statfs(2).unwrap().logical_bytes, 6);
+    drop(file);
+    prune();
+    assert_eq!(statfs(1).unwrap().logical_bytes, 3);
+    drop(replacement);
+    unlink_at(&a, "file").unwrap();
+    rmdir_at(&root, "a", |_| false).unwrap();
+    assert_eq!(tree_usage(&root), Ok((0, 0)));
+}

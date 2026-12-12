@@ -26,7 +26,13 @@ fn main() {
     if matches!(case.as_str(), "T39" | "T40" | "T41") {
         println!("cargo:rustc-cfg=directory_probe");
     }
-    if matches!(case.as_str(), "T36" | "T37" | "T38" | "T39" | "T40" | "T41") {
+    let probe = matches!(case.as_str(), "T36" | "T37" | "T38" | "T39" | "T40" | "T41");
+    assert_eq!(
+        probe,
+        std::env::var_os("CARGO_FEATURE_FILE_PROBE").is_some(),
+        "file-probe must match the selected scenario"
+    );
+    if probe {
         println!("cargo:rustc-cfg=file_probe");
     }
     println!("cargo:rustc-check-cfg=cfg(switch_probe)");

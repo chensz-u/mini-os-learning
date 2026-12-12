@@ -18,6 +18,7 @@ io-error-test:
 host-test:
 	cargo test --locked -p mini-abi -p learning-core
 	cargo test --locked -p easy-fs --lib
+	cargo test --locked -p mini-vfs --lib -- --test-threads=1
 	cargo test --locked -p fs-pack -- --test-threads=1
 	cargo test --locked -p fs-pack --features directory-test --test directories failures -- --test-threads=1
 	cargo test --locked -p fs-pack --features directory-test --test directories parent_index_preparation -- --test-threads=1
@@ -34,7 +35,7 @@ host-test:
 debug: build
 	$(PYTHON) scripts/run.py $(CASE) --debug
 fmt:
-	cargo fmt -p mini-os -p mini-user -p mini-abi -p learning-core -p fs-pack -- --check
+	cargo fmt -p mini-os -p mini-user -p mini-abi -p learning-core -p easy-fs -p mini-vfs -p fs-pack -- --check
 docs:
 	$(PYTHON) scripts/check_docs.py
 fs-image:

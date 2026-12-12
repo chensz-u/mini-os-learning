@@ -9,11 +9,3 @@ directory-test = ["easy-fs/directory-test"]
 
 [dependencies]
 easy-fs = { path = "../../easy-fs" }
-
-[dev-dependencies]
-spin = "=0.9.9"
-virtio-drivers = "=0.1.0"
-mini-abi = { path = "../../abi" }
-
-[lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(file_probe)"] }

@@ -17,8 +17,7 @@ mod memory;
 mod pipe;
 mod process;
 #[cfg(feature = "disk-shell")]
-#[path = "../../../os/src/fs.rs"]
-mod storage;
+use mini_vfs as storage;
 mod userspace;
 
 use core::time::Duration;

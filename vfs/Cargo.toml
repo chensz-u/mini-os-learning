@@ -1,0 +1,14 @@
+[package]
+name = "mini-vfs"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "GPL-3.0-only"
+
+[dependencies]
+mini-abi = { path = "../abi" }
+easy-fs = { path = "../easy-fs" }
+spin = "=0.9.9"
+
+[features]
+file-probe = []

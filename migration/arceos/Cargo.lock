@@ -850,6 +850,15 @@ name = "mini-abi"
 version = "0.1.0"
 
 [[package]]
+name = "mini-vfs"
+version = "0.1.0"
+dependencies = [
+ "easy-fs",
+ "mini-abi",
+ "spin",
+]
+
+[[package]]
 name = "minios-arceos"
 version = "0.1.0"
 dependencies = [
@@ -868,7 +877,7 @@ dependencies = [
  "linkme",
  "memory_addr",
  "mini-abi",
- "spin",
+ "mini-vfs",
 ]
 
 [[package]]

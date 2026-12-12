@@ -193,11 +193,6 @@ fn main() {
 }
 
 #[cfg(test)]
-#[allow(dead_code)]
-#[path = "../../../os/src/fs.rs"]
-mod kernel_fs;
-
-#[cfg(test)]
 mod input_tests {
     use super::*;
     #[test]

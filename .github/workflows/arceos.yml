@@ -11,7 +11,7 @@ on:
       - "user/**"
       - "easy-fs/**"
       - "tools/fs-pack/**"
-      - "os/src/fs.rs"
+      - "vfs/**"
       - "Cargo.lock"
       - "scripts/build.py"
   push:
@@ -26,7 +26,7 @@ on:
       - "user/**"
       - "easy-fs/**"
       - "tools/fs-pack/**"
-      - "os/src/fs.rs"
+      - "vfs/**"
       - "Cargo.lock"
       - "scripts/build.py"
   workflow_dispatch:

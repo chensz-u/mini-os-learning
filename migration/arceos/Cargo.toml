@@ -8,7 +8,7 @@ publish = false
 
 [features]
 user-shell = []
-disk-shell = ["user-shell", "dep:axdriver", "dep:easy-fs", "dep:spin"]
+disk-shell = ["user-shell", "dep:axdriver", "dep:easy-fs", "dep:mini-vfs"]
 disk-io-audit = ["disk-shell"]
 kernel-trap-audit = []
 allocation-audit = ["axalloc/minios-fault-injection"]
@@ -17,7 +17,7 @@ eager-fork = []
 [dependencies]
 axdriver = { path = "../../third_party/arceos/modules/axdriver", default-features = false, features = ["bus-mmio", "virtio-blk"], optional = true }
 easy-fs = { path = "../../easy-fs", optional = true }
-spin = { version = "=0.9.9", optional = true }
+mini-vfs = { path = "../../vfs", optional = true }
 axcpu = { version = "0.2.2", features = ["uspace"] }
 axstd = { path = "../../third_party/arceos/ulib/axstd", features = ["alloc", "paging", "multitask", "irq", "sched-rr"] }
 learning-core = { path = "../../learning-core" }

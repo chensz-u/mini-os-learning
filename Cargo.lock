@@ -30,9 +30,6 @@ name = "fs-pack"
 version = "0.1.0"
 dependencies = [
  "easy-fs",
- "mini-abi",
- "spin",
- "virtio-drivers",
 ]
 
 [[package]]
@@ -75,6 +72,7 @@ dependencies = [
  "easy-fs",
  "learning-core",
  "mini-abi",
+ "mini-vfs",
  "spin",
  "virtio-drivers",
 ]
@@ -85,6 +83,15 @@ version = "0.1.0"
 dependencies = [
  "learning-core",
  "mini-abi",
+]
+
+[[package]]
+name = "mini-vfs"
+version = "0.1.0"
+dependencies = [
+ "easy-fs",
+ "mini-abi",
+ "spin",
 ]
 
 [[package]]
