@@ -1,6 +1,8 @@
 # I/O 错误与 panic 边界审计
 
-该审计依据当前 [文件适配](../os/src/fs.rs)、[syscall](../os/src/syscall.rs)、[内存](../os/src/mm.rs)及 [easy-fs 块接口](../easy-fs/src/block_dev.rs)。它分类现有行为并说明后续改造成本，本次不改变设备驱动或文件系统错误接口，也不宣称设备错误已经恢复。
+本文保留原教学内核的历史审计。ArceOS 版的后续工作见[磁盘错误处理](iterations/2026-12-12-arceos-disk-io.md)和[日志盘恢复](design/storage-journal.md)。
+
+该审计依据当时的文件适配、[syscall](../os/src/syscall.rs)、[内存](../os/src/mm.rs)及 [easy-fs 块接口](../easy-fs/src/block_dev.rs)。它分类现有行为并说明后续改造成本，本次不改变设备驱动或文件系统错误接口，也不宣称设备错误已经恢复。
 
 ## 三类失败不能混为一谈
 

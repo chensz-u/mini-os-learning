@@ -1,6 +1,8 @@
 # 中文教程索引
 
-当前提供 00—21 章与 L01—L17：M1 解释基础和启动，M2 解释用户程序与调度，M3 解释页、进程、文件与用户 shell；v0.4 增加使用与稳健性改进练习。命令在仓库根目录的 Linux/WSL2 终端执行；M3 的 `mini-os>` 才接受用户命令，M1/M2 没有交互 shell。基础章用宿主测试解释 Rust 和纯逻辑。第一次复现读[快速开始](quickstart.md)。
+本教程用原教学内核讲解 00—21 章和 L01—L19 实验。复现课程请用[教学内核手册](teaching-kernel.md)。要在 ArceOS 上运行同一套用户程序，请看[双内核源码导航](architecture.md)和[迁移入口](../migration/arceos/README.md)。
+
+M1 解释基础和启动，M2 解释用户程序与调度，M3 解释页、进程、文件与用户 shell；v0.4 增加使用与稳健性改进练习。命令在仓库根目录的 Linux/WSL2 终端执行；M3 的 `mini-os>` 才接受用户命令，M1/M2 没有交互 shell。基础章用宿主测试解释 Rust 和纯逻辑。第一次复现读[快速开始](quickstart.md)。
 
 M1 快照为 `v0.1.0`，章节标签 `lesson-00` 至 `lesson-07`；M2 快照为 `v0.2.0`，章节标签 `lesson-08` 至 `lesson-13`；M3 为 `v0.3.0`，章节标签 `lesson-14` 至 `lesson-21`。通过 `git tag --list` 核对存在的标签。每组章节共用该里程碑最终源码，阅读不同机制时从同一快照定位文件。切换前先保存自己的修改；实验用独立 worktree，不覆盖练习。M1/M2 源码在冻结标签中，当前 M3 主干中的 mm/task/syscall 已变化；旧章源码链接需在相应快照中阅读。
 
@@ -37,7 +39,7 @@ git worktree add --detach ../mini-os-M1 v0.1.0
 
 以上章节最低工具依赖统一为[环境说明](environment.md)中的 M1 组合；第 01 章的 C 例子还使用 `build-essential` 提供的 `cc`。M1 教材按概念拆章，基础与启动源码在同一个里程碑快照中对照阅读，标签不代表八套不同内核。
 
-各章包含动手入口与口述解释。当前 v0.5 对用户 Shell 增加有界匿名管道和文件重定向；复现见 [README 的管道演示](../README.md#v05-本地管道与重定向)，对象所有权和阻塞设计见[管道与 Shell 设计](design/pipe-and-shell.md)。展示阶段成果使用 [M1 演示](demos/m1-boot.md)、[M2 演示](demos/m2-tasks.md)和 [M3 演示](demos/m3-shell-and-files.md)，机制查[内存](design/memory.md)、[进程](design/processes.md)、[文件](design/files.md)与[syscall 表](design/syscalls.md)，环境问题查[环境说明](environment.md)和[故障排查](troubleshooting.md)。
+各章包含动手入口与口述解释。当前 v0.5 对用户 Shell 增加有界匿名管道和文件重定向；复现见 [教学内核的管道演示](teaching-kernel.md#v05-本地管道与重定向)，对象所有权和阻塞设计见[管道与 Shell 设计](design/pipe-and-shell.md)。展示阶段成果使用 [M1 演示](demos/m1-boot.md)、[M2 演示](demos/m2-tasks.md)和 [M3 演示](demos/m3-shell-and-files.md)，机制查[内存](design/memory.md)、[进程](design/processes.md)、[文件](design/files.md)与[syscall 表](design/syscalls.md)，环境问题查[环境说明](environment.md)和[故障排查](troubleshooting.md)。
 
 ## 实验路线
 

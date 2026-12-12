@@ -83,7 +83,7 @@ READ/WRITE 的上限检查先于其他验证，长度超过 65536 返回 `EINVAL
 
 ## 当前源码的文件删除与空间快照
 
-本节描述文件删除/statfs 开发版本，不改变上文 M2、v0.4 或 pipe/Shell 历史接口口径。定义见 [mini_abi](../../abi/src/lib.rs)，实现见 [dispatch](../../os/src/syscall.rs)与[文件对象](../../os/src/fs.rs)，目标系统证据见[开发记录](../iterations/2026-10-05-file-unlink-statfs.md)。旧内核未实现新编号时返回 `ENOSYS=-38`，常量存在不能代表旧版本支持。
+本节描述文件删除/statfs 开发版本，不改变上文 M2、v0.4 或 pipe/Shell 历史接口口径。定义见 [mini_abi](../../abi/src/lib.rs)，实现见 [dispatch](../../os/src/syscall.rs)与[文件对象](../../vfs/src/lib.rs)，目标系统证据见[开发记录](../iterations/2026-10-05-file-unlink-statfs.md)。旧内核未实现新编号时返回 `ENOSYS=-38`，常量存在不能代表旧版本支持。
 
 | 名称 / 调用号 | a0、a1、a2 | 返回与错误 |
 | --- | --- | --- |

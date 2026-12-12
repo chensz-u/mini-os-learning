@@ -15,6 +15,7 @@ def main():
         if not (ROOT / f"labs/L{n:02}/README.md").is_file():
             errors.append(f"Missing lab L{n:02}")
     files = [ROOT / n for n in ["README.md", "CHANGELOG.md", "THIRD_PARTY.md"]]
+    files += list((ROOT / "migration/arceos").glob("*.md"))
     files += list((ROOT / "docs").rglob("*.md")) + list((ROOT / "labs").rglob("*.md"))
     diagrams = 0
     for path in files:

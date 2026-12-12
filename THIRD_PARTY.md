@@ -30,7 +30,9 @@ ArceOS 迁移使用独立 Cargo.lock。2026-11-10 的本地底座修改由 [arce
 
 上游文件保留作者归属和 GPL-3.0。Cargo 依赖固定为 spin 0.9.9、lazy_static 1.5.0，补 license 元数据并移除在 workspace 中无效的 release profile；导出 `block_cache_sync_all` 供打包器和内核正常关闭刷新；新增 `Inode::size` 供写前/挂载容量检查。`CacheData` 的裸分配新增空指针检查，空分配调用 `handle_alloc_error`，避免继续构造空 Box；具体差异以 [UPSTREAM.md](easy-fs/UPSTREAM.md) 与 Git 为准。
 
-本项目新增 `os/src/fs.rs` 负责设备扫描、legacy VirtIO 适配、固定布局挂载校验、文件名/模式/容量边界；`tools/fs-pack/` 负责把真实 ELF 写进专用映像。这些是接入层，不改称自研整套文件系统。2026-10-05本地扩展增加checked inode/数据/索引分配、失败回滚、目录空槽复用、detach/reclaim和真实位图统计，并修复仅以块号索引导致的跨设备缓存污染。磁盘布局和原GPL许可不变。内核/打包器新增路径采用checked接口，原初始化兼容方法仍保留。单文件1 MiB、逻辑配额24 MiB、64个可见根项继续适用，删除但仍打开的文件仍占配额；不宣称全局OOM、设备错误或断电恢复。
+原内核的 [fs_device.rs](os/src/fs_device.rs) 扫描设备并适配 legacy VirtIO。ArceOS 版使用自己的[设备层](migration/arceos/src/disk.rs)。共享的 [mini-vfs](vfs/src/lib.rs) 处理固定布局挂载、路径、打开文件和配额。[fs-pack](tools/fs-pack/src/) 负责离线打包、检查与更新。
+
+本项目在上游 easy-fs 上增加可失败的块分配、准备失败回滚、目录与空槽复用、删除后延迟回收、跨设备缓存隔离和可失败的块 I/O。原 32 MiB 格式继续使用。另提供带 2 MiB 前缀的[重做日志和孤儿表](docs/design/storage-journal.md)，仅在 ArceOS 的 34 MiB 日志盘上启用。许可与上游出处见 [UPSTREAM](easy-fs/UPSTREAM.md)。
 
 后续更新先比对固定提交、许可与接入差异，重新跑宿主文件测试及 T11/T12，再登记新版本。不得仅追新版本替换驱动而跳过实际 legacy QEMU 兼容检查。
 

@@ -6,7 +6,9 @@
 
 根目录把文件名关联到 inode；inode 记录大小与内容块的位置。open 查找或创建 inode，并建立含 inode、offset、访问模式的 `OpenFile`。进程的描述符表保存指向该打开文件对象的引用，返回表下标 fd。名字、文件内容与 fd 是三种不同对象，fd=3 不意味着磁盘第 3 块。
 
-[fs.rs](../../os/src/fs.rs) 封装上游 easy-fs，[syscall.rs](../../os/src/syscall.rs) 将用户参数检查与描述符查询接起来。0 是输入，1/2 是控制台输出，普通 fd 在 3—15；close 不允许关闭 0—2。普通读写每次最多 64 KiB，read 在 EOF 返回 0；控制台输入当前无字节时也返回 0，shell 因此主动 yield 重试。
+在本课快照中，`os/src/fs.rs` 封装上游 easy-fs，[syscall.rs](../../os/src/syscall.rs) 将用户参数检查与描述符查询接起来。0 是输入，1/2 是控制台输出，普通 fd 在 3—15；close 不允许关闭 0—2。普通读写每次最多 64 KiB，read 在 EOF 返回 0；控制台输入当前无字节时也返回 0，shell 因此主动 yield 重试。
+
+当前开发分支的[共享文件接口](../../vfs/src/lib.rs)负责文件对象和偏移。两套内核都已接入管道和标准描述符重定向。ArceOS 版另有[串口中断与阻塞输入](../../migration/arceos/src/console.rs)。下文命令按本章快照执行。
 
 ## 先运行，再追踪偏移
 

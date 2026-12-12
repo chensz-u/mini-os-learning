@@ -1,5 +1,11 @@
 # 变更记录
 
+## 2026-12-12 · ArceOS 迁移分支
+
+- ArceOS 上运行 MiniOS 用户进程和 Shell，支持 COW、按需堆、阻塞管道、串口中断、目录与磁盘应用。原教学内核、课程标签和 32 MiB 镜像路径保留。
+- 两套内核共用 `mini-vfs`。ArceOS 新增可选 34 MiB 日志盘，能重放已提交的写入，重启时回收失去最后引用的已删除文件。
+- [源码导航](docs/architecture.md)、[磁盘格式与使用](docs/design/storage-journal.md)和[本地验证](docs/iterations/2026-12-12-storage-journal.md)分别记录实现、限制与复现方法。本条记录分支进展，没有新增 Release。
+
 ## v0.5 开发版（未另发 Release）— 2026-10-04
 
 默认 COW fork、按需用户堆和 BRK/VMSTAT V1；修复 sbrk 目标零地址误作查询的问题。新增 Frame/共享引用元数据失败注入与事务性回滚证据、跨进程 fd 生命周期、T17/T18 阶段关联验收。测试控制仅在专用场景构建中启用。
