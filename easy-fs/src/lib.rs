@@ -6,6 +6,7 @@ mod bitmap;
 mod block_cache;
 mod block_dev;
 mod efs;
+pub mod journal;
 mod layout;
 mod vfs;
 /// Scoped single-shot allocation failure control, absent from normal builds.

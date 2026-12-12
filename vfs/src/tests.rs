@@ -5,6 +5,9 @@ static TEST_LOCK: Mutex<()> = Mutex::new(());
 
 struct MemoryDisk(Mutex<alloc::vec::Vec<u8>>);
 impl BlockDevice for MemoryDisk {
+    fn barrier(&self) -> Result<(), FsError> {
+        Ok(())
+    }
     fn read_block(&self, id: usize, bytes: &mut [u8]) {
         bytes.copy_from_slice(&self.0.lock()[id * BLOCK_SZ..(id + 1) * BLOCK_SZ]);
     }
@@ -374,4 +377,75 @@ fn real_components_cwd_parent_and_full_tree_quota_accounting() {
     unlink_at(&a, "file").unwrap();
     rmdir_at(&root, "a", |_| false).unwrap();
     assert_eq!(tree_usage(&root), Ok((0, 0)));
+}
+
+// Snapshot the durable device while the file is still open, before Drop runs.
+fn formatted_journal() -> Arc<MemoryDisk> {
+    use easy_fs::journal::{empty_control, HOME, VOLUME_BLOCKS};
+    let source = Arc::new(MemoryDisk(Mutex::new(vec![0; BLOCKS * BLOCK_SZ])));
+    EasyFileSystem::create(source.clone(), BLOCKS as u32, 1);
+    easy_fs::try_block_cache_sync_all().unwrap();
+    let mut bytes = vec![0; VOLUME_BLOCKS * BLOCK_SZ];
+    bytes[..BLOCK_SZ].copy_from_slice(&empty_control());
+    bytes[HOME * BLOCK_SZ..].copy_from_slice(&source.0.lock());
+    Arc::new(MemoryDisk(Mutex::new(bytes)))
+}
+
+#[test]
+fn journal_reaps_open_unlinked_inode_only_after_restart() {
+    use easy_fs::journal::{Journal, Transactions};
+    let _serial = TEST_LOCK.lock();
+    let raw = formatted_journal();
+    let volume = Arc::new(Journal::open(raw.clone()).unwrap());
+    try_mount(volume.clone()).unwrap();
+    drop(open("warm", 1 | CREATE).unwrap());
+    unlink("warm").unwrap();
+    let initial = statfs(0).unwrap();
+    let mut file = open("lost", 2 | CREATE).unwrap();
+    let data = vec![0x51; 158 * BLOCK_SZ];
+    assert_eq!(file.write(&data), Ok(data.len()));
+    let id = file.object.inode.inode_id();
+    unlink("lost").unwrap();
+    assert!(volume.orphans().unwrap().contains(&(id as u16)));
+    assert_eq!(file.write(b"still open"), Ok(10));
+    let snapshot = Arc::new(MemoryDisk(Mutex::new(raw.0.lock().clone())));
+    drop(file);
+    check_close().unwrap();
+    assert_eq!(statfs(0).unwrap(), initial);
+    let readonly = Arc::new(ReadOnlyDisk(snapshot.clone()));
+    let old = root();
+    assert_eq!(
+        try_mount(Arc::new(Journal::open(readonly).unwrap())),
+        Err(mini_abi::EROFS)
+    );
+    assert!(Arc::ptr_eq(&old, &root()));
+    let reboot = Arc::new(Journal::open(snapshot.clone()).unwrap());
+    try_mount(reboot.clone()).unwrap();
+    assert!(reboot.orphans().unwrap().iter().all(|n| *n == 0));
+    assert!(matches!(open("lost", 0), Err(mini_abi::ENOENT)));
+    assert_eq!(statfs(0).unwrap(), initial);
+    assert!(
+        raw.0.lock()[easy_fs::journal::HOME * BLOCK_SZ..]
+            == snapshot.0.lock()[easy_fs::journal::HOME * BLOCK_SZ..]
+    );
+}
+
+#[test]
+fn journal_rejects_a_live_inode_in_orphan_list_before_reclamation() {
+    use easy_fs::journal::{Journal, Transactions};
+    let _serial = TEST_LOCK.lock();
+    let raw = formatted_journal();
+    let volume = Arc::new(Journal::open(raw.clone()).unwrap());
+    try_mount(volume.clone()).unwrap();
+    let live = open("keep", 2 | CREATE).unwrap();
+    let id = live.object.inode.inode_id();
+    drop(live);
+    volume.set_orphan(id, true).unwrap();
+    volume.commit().unwrap();
+    let before = raw.0.lock().clone();
+    assert_eq!(
+        try_mount(Arc::new(Journal::open(raw.clone()).unwrap())),
+        Err(mini_abi::EIO)
+    );
+    assert!(before == *raw.0.lock());
 }

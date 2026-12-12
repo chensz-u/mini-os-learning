@@ -36,12 +36,34 @@ impl Inode {
     }
     /// A failed metadata commit may have exposed only part of an update.
     pub fn aborted(&self) -> bool {
-        self.fs.lock().aborted
+        self.fs.lock().aborted || self.journal_failed()
+    }
+
+    fn journal_failed(&self) -> bool {
+        self.block_device
+            .transactions()
+            .is_some_and(|tx| tx.failed())
+    }
+
+    // Called while holding this filesystem's lock. A cache miss, even
+    // one that evicts a dirty block, must never commit a partial update.
+    fn writeback(&self) -> Result<(), FsError> {
+        try_block_cache_sync_all()?;
+        if let Some(tx) = self.block_device.transactions() {
+            tx.commit()?;
+        }
+        Ok(())
+    }
+
+    /// Finish an update whose publication was deferred to the file layer.
+    pub fn sync(&self) -> Result<(), FsError> {
+        let _guard = self.lock_fs()?;
+        self.writeback()
     }
 
     fn lock_fs(&self) -> Result<MutexGuard<'_, EasyFileSystem>, FsError> {
         let fs = self.fs.lock();
-        if fs.aborted {
+        if fs.aborted || self.journal_failed() {
             return Err(FsError::Io);
         }
         Ok(fs)
@@ -317,7 +339,7 @@ impl Inode {
             })?;
             Ok(child)
         })?;
-        try_block_cache_sync_all()?;
+        self.writeback()?;
         Ok(child)
     }
     /// Source-compatible fallible file creation wrapper.
@@ -327,7 +349,7 @@ impl Inode {
     /// Remove a name while retaining its inode and every data block.
     pub fn detach(&self, name: &str) -> Result<Arc<Inode>, FsError> {
         let child = self.detach_deferred(name)?;
-        try_block_cache_sync_all()?;
+        self.sync()?;
         Ok(child)
     }
     /// Detach in cache. The caller must transfer ownership of the detached
@@ -343,8 +365,11 @@ impl Inode {
         if child.read_disk_inode(|inode| Ok(inode.is_dir()))? {
             return Err(FsError::IsDir);
         }
-        // The filesystem lock keeps this exact slot stable through publication.
+        // Persist the detached identity and directory change in the same commit.
         self.mutate(&mut fs, |_| {
+            if let Some(tx) = self.block_device.transactions() {
+                tx.set_orphan(id, true)?;
+            }
             self.modify_disk_inode(|root| {
                 root.write_at(
                     slot * DIRENT_SZ,
@@ -413,7 +438,7 @@ impl Inode {
                 inode.write_at(offset, buf, &self.block_device)
             })
         })?;
-        try_block_cache_sync_all()?;
+        self.writeback()?;
         Ok(written)
     }
     /// Source-compatible wrapper. A writeback failure may follow a cache
@@ -433,7 +458,7 @@ impl Inode {
     pub fn try_clear(&self) -> Result<(), FsError> {
         let mut fs = self.lock_fs()?;
         self.mutate(&mut fs, |fs| self.clear_locked(fs))?;
-        try_block_cache_sync_all()?;
+        self.writeback()?;
         Ok(())
     }
     /// Source-compatible truncation wrapper.
@@ -449,9 +474,13 @@ impl Inode {
         }
         self.mutate(&mut fs, |fs| {
             self.clear_locked(fs)?;
+            if let Some(tx) = self.block_device.transactions() {
+                // Clearing has already started. Any mismatch must abort this mount.
+                tx.set_orphan(id, false).map_err(|_| FsError::Io)?;
+            }
             fs.dealloc_inode(id)
         })?;
-        try_block_cache_sync_all()?;
+        self.writeback()?;
         Ok(())
     }
     /// Remove and reclaim an empty directory. Caller must exclude live cwd users.
@@ -491,7 +520,7 @@ impl Inode {
             })?;
             fs.dealloc_inode(id)
         })?;
-        try_block_cache_sync_all()?;
+        self.writeback()?;
         Ok(())
     }
 }

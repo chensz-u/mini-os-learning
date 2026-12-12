@@ -21,9 +21,31 @@ const APPEND: usize = mini_abi::OPEN_APPEND;
 static ROOT: Mutex<Option<Arc<Inode>>> = Mutex::new(None);
 
 pub fn try_mount(disk: Arc<dyn BlockDevice>) -> Result<(), isize> {
-    let filesystem = EasyFileSystem::open_checked(disk, valid_superblock).map_err(errno)?;
+    let filesystem = EasyFileSystem::open_checked(disk.clone(), valid_superblock).map_err(errno)?;
     let root = Arc::new(EasyFileSystem::root_inode(&filesystem));
-    tree_usage(&root)?;
+    if let Some(tx) = disk.transactions() {
+        let orphans = tx.orphans().map_err(errno)?;
+        inspect_tree(&root, &orphans)?;
+        // Validate every candidate before the first mutation. Process references
+        // cannot survive a reboot. Each reclaim commits its own removal.
+        for &id in orphans.iter().filter(|&&id| id != 0) {
+            if disk.read_only() {
+                return Err(mini_abi::EROFS);
+            }
+            let file = root.inode_by_id(id.into()).map_err(errno)?;
+            if file.try_is_dir().map_err(errno)? || file.try_size().map_err(errno)? > FILE_LIMIT {
+                return Err(mini_abi::EIO);
+            }
+        }
+        for id in orphans.into_iter().filter(|&id| id != 0) {
+            root.inode_by_id(id.into())
+                .map_err(errno)?
+                .reclaim()
+                .map_err(errno)?;
+        }
+    } else {
+        tree_usage(&root)?;
+    }
     *ROOT.lock() = Some(root);
     Ok(())
 }
@@ -159,6 +181,10 @@ fn parent<'a>(cwd: &Arc<Inode>, path: &'a str) -> Result<(Arc<Inode>, &'a str), 
 
 /// Bounded tree walk, with real parent checks. Directories do not use logical quota.
 fn tree_usage(root: &Arc<Inode>) -> Result<(usize, usize), isize> {
+    inspect_tree(root, &[])
+}
+
+fn inspect_tree(root: &Arc<Inode>, orphans: &[u16]) -> Result<(usize, usize), isize> {
     let mut pending = Vec::new();
     pending
         .try_reserve_exact(65)
@@ -187,6 +213,9 @@ fn tree_usage(root: &Arc<Inode>) -> Result<(usize, usize), isize> {
                 return Err(mini_abi::ENOSPC);
             }
             let child = dir.try_find(&name).map_err(errno)?.ok_or(mini_abi::EIO)?;
+            if !orphans.is_empty() && orphans.contains(&(child.inode_id() as u16)) {
+                return Err(mini_abi::EIO);
+            }
             if child.try_is_dir().map_err(errno)? {
                 if child.parent_id().map_err(errno)? != id {
                     return Err(mini_abi::EIO);
@@ -424,10 +453,11 @@ pub fn check_close() -> Result<(), isize> {
 
 pub fn try_sync() -> Result<(), isize> {
     let pending = check_close();
-    if mounted_root().is_some_and(|root| root.aborted()) {
-        return Err(mini_abi::EIO);
+    if let Some(root) = mounted_root() {
+        root.sync().map_err(errno)?;
+    } else {
+        easy_fs::try_block_cache_sync_all().map_err(errno)?;
     }
-    easy_fs::try_block_cache_sync_all().map_err(errno)?;
     pending
 }
 
@@ -456,7 +486,8 @@ impl Drop for FileObject {
         }
     }
 }
-fn errno(error: FsError) -> isize {
+/// Use the same ABI translation during device recovery, mount and file calls.
+pub fn errno(error: FsError) -> isize {
     match error {
         FsError::ReadOnly => mini_abi::EROFS,
         FsError::NoSpace => mini_abi::ENOSPC,

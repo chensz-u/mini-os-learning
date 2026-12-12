@@ -17,7 +17,7 @@ io-error-test:
 # Keep fs-pack's shared cache and failure-injection fixtures isolated.
 host-test:
 	cargo test --locked -p mini-abi -p learning-core
-	cargo test --locked -p easy-fs --lib
+	cargo test --locked -p easy-fs --lib --test journal
 	cargo test --locked -p mini-vfs --lib -- --test-threads=1
 	cargo test --locked -p fs-pack -- --test-threads=1
 	cargo test --locked -p fs-pack --features directory-test --test directories failures -- --test-threads=1

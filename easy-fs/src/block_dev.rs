@@ -3,6 +3,16 @@ use core::any::Any;
 /// Trait for block devices
 /// which reads and writes data in the unit of blocks
 pub trait BlockDevice: Send + Sync + Any {
+    /// Optional transaction boundary for a write-ahead device.
+    fn transactions(&self) -> Option<&dyn crate::journal::Transactions> {
+        None
+    }
+
+    /// Order and persist earlier writes. A journal must not assume an
+    /// unimplemented barrier succeeded.
+    fn barrier(&self) -> Result<(), FsError> {
+        Err(FsError::Io)
+    }
     /// Immutable access mode negotiated when the device is opened.
     fn read_only(&self) -> bool {
         false

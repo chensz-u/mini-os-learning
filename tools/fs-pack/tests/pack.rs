@@ -94,6 +94,53 @@ fn rejects_invalid_names_before_creating_an_image() {
 }
 
 #[test]
+fn journal_copy_is_new_checked_and_preserves_source() {
+    let dir = Scratch::new("journal");
+    let apps = dir.0.join("apps");
+    fs::create_dir(&apps).unwrap();
+    fs::write(apps.join("hello"), b"\x7fELForiginal").unwrap();
+    let src = dir.0.join("original.img");
+    assert!(pack(&src, &apps, false).status.success());
+    let before = fs::read(&src).unwrap();
+    let dst = dir.0.join("journal.img");
+    let copy = |to: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_fs-pack"))
+            .arg(&src)
+            .arg("--journal-copy")
+            .arg(to)
+            .output()
+            .unwrap()
+    };
+    let check = || {
+        Command::new(env!("CARGO_BIN_EXE_fs-pack"))
+            .arg(&dst)
+            .arg("--check")
+            .output()
+            .unwrap()
+    };
+    let creation = copy(&dst);
+    assert!(creation.status.success(), "{:?}", creation);
+    assert!(check().status.success());
+    assert!(!copy(&dst).status.success());
+    assert!(!copy(&src).status.success());
+    assert!(fs::read(&src).unwrap() == before);
+    let mut bytes = fs::read(&dst).unwrap();
+    assert!(bytes[2 * 1024 * 1024..] == before);
+    bytes[512] = 1;
+    fs::write(&dst, &bytes).unwrap();
+    assert!(!check().status.success());
+    assert!(fs::read(&dst).unwrap() == bytes);
+    bytes[512] = 0;
+    bytes[0] ^= 1;
+    fs::write(&dst, &bytes).unwrap();
+    assert!(!check().status.success());
+    fs::write(&src, [0; 512]).unwrap();
+    let invalid = dir.0.join("bad.img");
+    assert!(!copy(&invalid).status.success());
+    assert!(!invalid.exists());
+}
+
+#[test]
 fn rejects_quota_overflow_before_creating_an_image() {
     let tmp = Scratch::new("quota");
     let apps = tmp.0.join("apps");

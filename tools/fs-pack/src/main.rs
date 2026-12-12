@@ -105,6 +105,15 @@ fn run() -> Result<(), String> {
             .ok_or("usage: fs-pack IMAGE APP_DIR [--force] [--test-fixtures]")?,
     );
     let app_dir = PathBuf::from(args.next().ok_or("missing app directory")?);
+    if app_dir.as_os_str() == "--journal-copy" {
+        let destination = args
+            .next()
+            .ok_or("missing destination for --journal-copy")?;
+        if args.next().is_some() {
+            return Err("usage: fs-pack SOURCE --journal-copy NEW_IMAGE".into());
+        }
+        return check::journal_copy(&image_path, Path::new(&destination));
+    }
     if app_dir.as_os_str() == "--check" {
         if args.next().is_some() {
             return Err("usage: fs-pack IMAGE --check (read-only; no other options)".into());
