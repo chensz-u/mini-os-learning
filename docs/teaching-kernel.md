@@ -56,7 +56,7 @@ M1 为 `v0.1.0` / `lesson-00`—`lesson-07`；M2 为 `v0.2.0` / `lesson-08`—`l
 | `make build CASE=T01` | 构建选定场景的 kernel ELF/bin |
 | `make run` | 默认用户 shell，保留已有手动映像 |
 | `make host-test` | 纯逻辑、文件/更新、运行器与构建产物回归 |
-| `make fmt`、`make docs` | 本项目格式、22 章/19 实验、本地链接及标签 |
+| `make fmt`、`make docs` | 本项目格式、22 章/20 实验（含 ArceOS 的 L20）、本地链接及标签 |
 | `make test` | T01—T41 与 P01 共 42 个唯一 QEMU 场景；含重启阶段共 46 次启动，[完整验收记录](iterations/2026-12-12-storage-journal.md) |
 | `make upgrade-test` | 用独立 v0.3 磁盘实测升级程序、保留用户文件和重启读取 |
 | `make test CASE=T08` | 受控页耗尽恢复、同 VA 隔离 |

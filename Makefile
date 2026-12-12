@@ -24,6 +24,7 @@ host-test:
 	cargo test --locked -p fs-pack --features directory-test --test directories parent_index_preparation -- --test-threads=1
 	$(PYTHON) scripts/test_harness.py
 	$(PYTHON) labs/L19/check.py labs/L19/solution.py
+	$(PYTHON) labs/L20/check.py labs/L20/solution.py
 	$(PYTHON) scripts/test_frame_rollback.py
 	$(PYTHON) scripts/test_vm_acceptance.py
 	$(PYTHON) scripts/test_kernel_acceptance.py

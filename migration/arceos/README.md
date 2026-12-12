@@ -62,7 +62,7 @@ ArceOS 的 `axstd::process::exit` 关闭整机，不可用作用户进程 exit�
 
 ## 日志盘与恢复实验
 
-`make arceos-journal` 使用独立的 `build/arceos/disks/journal.img`。运行 `make arceos-recovery` 会在临时卷上中断提交与重放，并检查未关闭句柄的回收。导入、应用更新、只读打开和恢复前提见[日志盘手册](../../docs/design/storage-journal.md)。
+`make arceos-journal` 使用独立的 `build/arceos/disks/journal.img`。运行 `make arceos-recovery` 会在临时卷上中断提交与重放，并检查未关闭句柄的回收和设备报错后的再次启动。14 次启动的日志还可用于 [L20 恢复实验](../../labs/L20/README.md)。导入、应用更新、只读打开和恢复前提见[日志盘手册](../../docs/design/storage-journal.md)。
 
 ## 从普通磁盘运行 Shell
 

@@ -30,5 +30,8 @@ run_case eager-audit check.py --allocation-audit --eager-fork
 run_case shell shell.py --check
 run_case disk disk_shell.py --check
 run_case journal journal_shell.py --check
+# Validate the archived serial files against the recovery exercise.
+"${PYTHON:-python3}" labs/L20/observe.py labs/L20/solution.py \
+    "$archive/journal/journal-result.json" | tee "$archive/journal/lab20.txt"
 run_case upgrade disk_upgrade.py
 run_case io io_audit.py

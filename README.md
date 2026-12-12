@@ -3,7 +3,7 @@
 在 RISC-V 上运行自己的用户态 Shell，从一条命令追到进程、页表和磁盘。MiniOS 用 Rust 编写，目标平台是单核 QEMU `virt`。同一套用户程序可以在两个内核上运行。
 
 - **想看现在的系统**，从 [ArceOS 版](migration/arceos/README.md) 开始。ArceOS 提供启动、页表、调度和驱动。MiniOS 在上面实现用户进程、系统调用、COW、按需堆、管道和文件系统接入。
-- **想从零读懂内核**，从[中文教程](docs/index.md)开始。原教学内核保留 22 章、19 项实验及各课 Git 标签，可以从第一条启动指令读到 Shell。
+- **想从零读懂内核**，从[中文教程](docs/index.md)开始。课程有 22 章、20 项实验。前 19 项围绕原教学内核和共享组件，最后一项用 ArceOS 的[真实重启记录](labs/L20/README.md)练习日志恢复。
 
 [架构与源码导航](docs/architecture.md) · [原内核命令手册](docs/teaching-kernel.md) · [磁盘恢复原理](docs/design/storage-journal.md) · [本轮验证记录](docs/iterations/2026-12-12-storage-journal.md)
 
@@ -74,14 +74,14 @@ flowchart TB
 | 父进程在哪里等，异常子进程由谁收取？ | [进程管理](migration/arceos/PROCESS.md) · [阻塞等待实验](labs/L18/README.md) |
 | 输入文件名后怎样找到 ELF、切换地址空间？ | [exec](migration/arceos/EXEC.md) · [目录设计](docs/design/directory-path-cwd.md) |
 | 删除一个打开的文件，空间何时归还？ | [共享文件接口](vfs/src/lib.rs) · [离线块归属实验](labs/L19/README.md) |
-| 写了一半就停机，重启后该读哪一份？ | [日志协议](docs/design/storage-journal.md) · [故障实验](migration/arceos/journal_acceptance.py) |
+| 写了一半就停机，重启后该读哪一份？ | [日志协议](docs/design/storage-journal.md) · [L20 恢复实验](labs/L20/README.md) |
 
 ## 🧪 验证
 
 | 命令 | 检查范围 |
 | --- | --- |
 | `make arceos-host-test` | 迁移验收器和 Rust 格式 |
-| `make arceos-recovery` | 临时盘上的提交中断、重放再次中断、损坏拒绝与孤儿回收 |
+| `make arceos-recovery` | 临时盘上 14 次启动，含提交和重放中断、损坏拒绝、孤儿回收与写入失败后的重启 |
 | `make arceos-test` | 8 组 ArceOS 检查，含内存、Shell、磁盘、升级和 I/O |
 | `make host-test fmt docs` | 共享组件、原内核宿主测试、格式与文档链接 |
 | `make test` | 原教学内核 T01—T41 和 P01，共 42 个场景、46 次启动 |

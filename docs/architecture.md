@@ -39,7 +39,7 @@
 ## 🧪 改动后的检查入口
 
 - 用户进程、COW、懒分配和失败回滚用 [check.py](../migration/arceos/check.py)。默认 COW，`--allocation-audit --eager-fork` 用来对照完整复制。
-- 描述符、管道与控制台用 [io_audit.py](../migration/arceos/io_audit.py)。普通盘与设备错误用 `python3 migration/arceos/disk_shell.py --check`。日志盘中断恢复用 `make arceos-recovery`。
+- 描述符、管道与控制台用 [io_audit.py](../migration/arceos/io_audit.py)。普通盘与设备错误用 `python3 migration/arceos/disk_shell.py --check`。日志盘中断恢复用 `make arceos-recovery`。[L20](../labs/L20/README.md) 直接使用这些启动的报告和原始日志。
 - 改动共享文件代码时两条路径都受影响。`make host-test` 覆盖文件对象、块与宿主工具，`make test` 验证教学内核，`make arceos-test` 验证迁移路径。完整入口和构建条件见[项目首页](../README.md)。
 
 [教学目录](index.md) · [日志的提交和恢复](design/storage-journal.md) · [第三方代码边界](../THIRD_PARTY.md)
