@@ -114,6 +114,48 @@ pub fn sbrk(increment: isize) -> isize {
         EINVAL
     }
 }
+/// Map private pages at a kernel-selected address. Offset is in bytes.
+/// Returns a page-aligned address or a negative errno.
+pub fn mmap(len: usize, prot: usize, flags: usize, fd: usize, offset: usize) -> isize {
+    let result: isize;
+    unsafe {
+        asm!("ecall", inlateout("a0") 0usize => result, in("a1") len,
+            in("a2") prot, in("a3") flags, in("a4") fd, in("a5") offset,
+            in("a7") MMAP, options(nostack));
+    }
+    result
+}
+
+/// One 0/1 residency byte per mapped page, sampled before writing the output.
+pub fn mincore(address: usize, len: usize, output: &mut [u8]) -> isize {
+    if output.len() < len.div_ceil(4096) {
+        return EINVAL;
+    }
+    syscall(MINCORE, [address, len, output.as_mut_ptr() as usize])
+}
+
+/// Discard private changes while keeping the virtual range and backing file.
+///
+/// # Safety
+/// No live reference may depend on the contents of discarded pages.
+pub unsafe fn madvise(address: usize, len: usize, advice: usize) -> isize {
+    syscall(MADVISE, [address, len, advice])
+}
+
+/// Change private mapping permissions. Only readable data pages are supported.
+///
+/// # Safety
+/// Outstanding references must remain valid with the new permissions.
+pub unsafe fn mprotect(address: usize, len: usize, prot: usize) -> isize {
+    syscall(MPROTECT, [address, len, prot])
+}
+
+/// # Safety
+/// The caller must stop using all pointers into pages removed by this call.
+pub unsafe fn munmap(address: usize, len: usize) -> isize {
+    syscall(MUNMAP, [address, len, 0])
+}
+
 pub fn vmstat() -> VmInfo {
     let mut info = VmInfo::default();
     assert_eq!(
@@ -193,6 +235,24 @@ pub fn read_wait(fd: usize, bytes: &mut [u8]) -> isize {
 }
 pub fn open(name: &str, flags: usize) -> isize {
     syscall(OPEN, [name.as_ptr() as usize, name.len(), flags])
+}
+pub fn fstat(fd: usize) -> Result<FileStat, isize> {
+    let mut info = FileStat::default();
+    let result = syscall(
+        FSTAT,
+        [
+            fd,
+            core::ptr::addr_of_mut!(info) as usize,
+            core::mem::size_of::<FileStat>(),
+        ],
+    );
+    if result < 0 {
+        Err(result)
+    } else if result != 0 || info.version != 1 {
+        Err(EIO)
+    } else {
+        Ok(info)
+    }
 }
 pub fn close(fd: usize) -> isize {
     syscall(CLOSE, [fd, 0, 0])

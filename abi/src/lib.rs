@@ -17,6 +17,17 @@ pub const DUP2: usize = 1007;
 pub const EXECV: usize = 1008;
 pub const OPEN: usize = 56;
 pub const CLOSE: usize = 57;
+/// MiniOS FSTAT V1, regular files only. The descriptor is never advanced.
+pub const FSTAT: usize = 80;
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FileStat {
+    pub version: u64,
+    pub inode: u64,
+    pub size_bytes: u64,
+    pub links: u64,
+}
+
 pub const OPEN_READ_ONLY: usize = 0;
 pub const OPEN_WRITE_ONLY: usize = 1;
 pub const OPEN_READ_WRITE: usize = 2;
@@ -49,6 +60,17 @@ pub const READDIR: usize = 1001;
 pub const TASKINFO: usize = 1002;
 pub const MEMINFO: usize = 1003;
 pub const BRK: usize = 214;
+/// ArceOS port, private data mappings. No fixed address or executable pages.
+pub const MUNMAP: usize = 215;
+pub const MMAP: usize = 222;
+pub const MPROTECT: usize = 226;
+pub const MINCORE: usize = 232;
+pub const MADVISE: usize = 233;
+pub const MADV_DONTNEED: usize = 4;
+pub const PROT_READ: usize = 1;
+pub const PROT_WRITE: usize = 2;
+pub const MAP_PRIVATE: usize = 2;
+pub const MAP_ANONYMOUS: usize = 0x20;
 pub const VMSTAT: usize = 1005;
 /// V1 MiniOS-only VM statistics; MemoryInfo ABI remains unchanged.
 #[repr(C)]

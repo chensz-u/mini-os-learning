@@ -110,6 +110,14 @@ def verify_cow(rows, audit, fork_mode="cow"):
         pressure = take(r'heap pressure held_pages=([1-9][0-9]*) free_before=4 free_after=4 error=-12 retry=abcdef pages=([0-9]+) heap=([0-9]+)')
         if pressure.groups()[1:] != baseline:
             raise AssertionError('physical pressure test did not recover resources')
+        for op in ('map', 'fork', 'protect', 'unmap'):
+            if take(rf'mmap rollback op={op} kind=2 nth=1 triggered=true error=-12 unchanged=true retry=ok pages=([0-9]+) heap=([0-9]+)').groups() != baseline:
+                raise AssertionError('mapping metadata rollback leaked')
+        for kind, count in ((1, 6), (2, 3)):
+            take(rf'mmap profile kind={kind} attempts={count}')
+            for nth in range(1, count+1):
+                if take(rf'mmap rollback op=cross kind={kind} nth={nth} triggered=true error=-12 root=same refs=same retry=mapped parent=old pages=([0-9]+) heap=([0-9]+)').groups() != baseline:
+                    raise AssertionError('mapping transaction leaked')
         for kind, count in ((1, 1), (2, 2)):
             for nth in range(1,count+1):
                 if take(rf'heap neighbor kind={kind} nth={nth} triggered=true error=-12 root=same retry=x pages=([0-9]+) heap=([0-9]+)').groups() != baseline:

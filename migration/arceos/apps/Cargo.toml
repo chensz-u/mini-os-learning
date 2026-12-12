@@ -101,6 +101,11 @@ path = "../../../user/src/bin/pipe_exec_check.rs"
 required-features = ["io-audit"]
 
 [[bin]]
+name = "map_lifecycle"
+path = "src/bin/map_lifecycle.rs"
+required-features = ["io-audit"]
+
+[[bin]]
 name = "fd_lifecycle"
 path = "../../../user/src/bin/fd_lifecycle.rs"
 required-features = ["io-audit"]

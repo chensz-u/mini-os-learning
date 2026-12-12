@@ -6,7 +6,7 @@
 
 ## 进入用户 Shell
 
-在仓库根目录运行 `make arceos`（等同于 `python3 migration/arceos/shell.py`）。可输入 `sum 19 23 | upper | wc`、`cowdemo`、`heapdemo`、`vmstat`，最后输入 `shutdown`。自动串口验收使用 `python3 migration/arceos/shell.py --check`。[机制与验证记录](../../docs/iterations/2026-12-01-arceos-user-shell.md)
+在仓库根目录运行 `make arceos`（等同于 `python3 migration/arceos/shell.py`）。可输入 `sum 19 23 | upper | wc`、`cowdemo`、`heapdemo`、`vmstat`、`vmstat map`，最后输入 `shutdown`。自动串口验收使用 `python3 migration/arceos/shell.py --check`。[机制与验证记录](../../docs/iterations/2026-12-01-arceos-user-shell.md)
 
 ## 构建与验收
 
@@ -33,7 +33,7 @@ setup 将 nightly-2025-05-20、构建工具及缓存安装到 `$HOME/.cache/mini
 
 检查入口先构建，再启动真实 QEMU；30秒超时算失败。`build/arceos` 保留构建日志、ELF/bin、串口原文及带哈希的结果。首阶段不连接任何磁盘，也不启用网络。
 
-完整验收先运行 `make arceos-host-test`，再运行 `make arceos-test`。后者通过 [verify.sh](verify.sh) 依次执行普通 COW、COW 分配审计、eager 分配审计、内置 Shell、普通盘、日志盘、旧盘升级以及 fd、管道与串口。每组保留日志、结果及本组最后一份内核文件，见 `build/arceos-ci/run-*/`。升级组还要求检出包含 v0.4.1 的完整历史，并安装[原内核工具链](../../docs/environment.md)。
+完整验收先运行 `make arceos-host-test`，再运行 `make arceos-test`。后者通过 [verify.sh](verify.sh) 依次执行普通 COW、COW 分配审计、eager 分配审计、内置 Shell、普通盘、日志盘、旧盘升级、I/O（fd、管道、私有映射、串口）和单独的 eager 映射检查。每组保留日志、结果及本组最后一份内核文件，见 `build/arceos-ci/run-*/`。升级组还要求检出包含 v0.4.1 的完整历史，并安装[原内核工具链](../../docs/environment.md)。
 
 ## 已接入的范围
 
@@ -59,6 +59,17 @@ exec/execv 已接入独立新空间准备与一次提交，保留 PID、父子�
 按需堆已接入 BRK、按页物化和缩堆回收，另有固定种子的父子进程堆负载及分配失败审计，见 [HEAP.md](HEAP.md)。原用户 Shell 已可通过标准描述符、匿名管道和 execv 从内置目录运行命令。普通磁盘和日志磁盘共用 [mini-vfs](../../vfs/src/lib.rs) 的路径、偏移和配额逻辑。COW 已覆盖用户写缺页、内核跨页写回与失败后重试，不意味着原普通应用已整体兼容。调度/等待队列及其他模块仍有不可恢复分配路径，不宣称全局 OOM 已解决。
 
 ArceOS 的 `axstd::process::exit` 关闭整机，不可用作用户进程 exit。本入口使用 `axtask::exit` 结束非初始用户任务，使用任务持有的 UspaceContext 进入用户态；不在内核栈 trap 保存区放置该初始现场，不启用第二套页分配器或调度器。
+
+## 私有映射
+
+用 `vmstat map` 查看匿名页的驻留和丢弃。带盘时可给它传一个非空文件，或用 `cat --map FILE | wc` 按 16 KiB 窗口读取文件。已有镜像需要更新应用才能使用这些选项。[运行示例与限制](../../docs/design/mmap.md)
+
+```sh
+python3 migration/arceos/io_audit.py --case mmap
+python3 migration/arceos/io_audit.py --case mmap --eager-fork
+```
+
+这两条命令使用临时镜像，在 QEMU 上分别验证 COW 和完整复制。分配失败路径随 `check.py --allocation-audit` 运行。
 
 ## 日志盘与恢复实验
 

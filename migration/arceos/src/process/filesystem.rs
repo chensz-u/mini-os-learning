@@ -16,15 +16,12 @@ pub(crate) fn read_program(pid: usize, path: &str) -> Result<Vec<u8>, isize> {
     storage::read_program_at(&p.cwd, path)
 }
 
-fn copy_in(space: &UserMemory, address: usize, out: &mut [u8]) -> Result<(), isize> {
-    if !space.can_access(address, out.len(), MappingFlags::USER | MappingFlags::READ) {
-        return Err(EFAULT);
-    }
-    space.read(address.into(), out).map_err(memory_error)
+fn copy_in(space: &mut UserMemory, address: usize, out: &mut [u8]) -> Result<(), isize> {
+    space.read_user(address, out).map_err(memory_error)
 }
 
 fn path<'a>(
-    space: &UserMemory,
+    space: &mut UserMemory,
     address: usize,
     len: usize,
     bytes: &'a mut [u8; 255],
@@ -72,9 +69,7 @@ pub(super) fn file_io(
                 space.write_user(address.into(), data).map_err(memory_error)
             })?
         } else {
-            space
-                .read(address.into(), &mut bytes)
-                .map_err(memory_error)?;
+            space.read_user(address, &mut bytes).map_err(memory_error)?;
             file.write(&bytes)?
         };
         Ok(n as isize)
@@ -95,7 +90,7 @@ pub(super) fn dispatch(pid: usize, op: usize, [a, b, c]: [usize; 3]) -> Result<i
             if op != OPEN && c != 0 {
                 return Err(EINVAL);
             }
-            let name = path(&p.space, a, b, &mut bytes)?;
+            let name = path(&mut p.space, a, b, &mut bytes)?;
             match op {
                 OPEN => {
                     let slot = (3..p.files.len())
@@ -126,6 +121,22 @@ pub(super) fn dispatch(pid: usize, op: usize, [a, b, c]: [usize; 3]) -> Result<i
             }
             Ok(0)
         }
+        FSTAT => {
+            if c != size_of::<FileStat>() {
+                return Err(EINVAL);
+            }
+            let Some(Entry::File(file)) = p.files.get(a).and_then(Option::as_ref) else {
+                return Err(EBADF);
+            };
+            let stat = file.lock().stat()?;
+            // All four fields are initialized u64s with no padding on RV64.
+            const {
+                assert!(size_of::<FileStat>() == 32);
+            }
+            let raw = unsafe { core::slice::from_raw_parts(core::ptr::addr_of!(stat).cast(), 32) };
+            p.space.write_user(b.into(), raw).map_err(memory_error)?;
+            Ok(0)
+        }
         GETCWD => {
             if c != 0 {
                 return Err(EINVAL);
@@ -144,7 +155,7 @@ pub(super) fn dispatch(pid: usize, op: usize, [a, b, c]: [usize; 3]) -> Result<i
                 return Err(EINVAL);
             }
             let mut request = [0u8; 48];
-            copy_in(&p.space, a, &mut request)?;
+            copy_in(&mut p.space, a, &mut request)?;
             let mut fields = [0usize; 6];
             for (field, raw) in fields.iter_mut().zip(request.chunks_exact(8)) {
                 *field = usize::from_le_bytes(raw.try_into().unwrap());
@@ -153,7 +164,7 @@ pub(super) fn dispatch(pid: usize, op: usize, [a, b, c]: [usize; 3]) -> Result<i
             if capacity > 64 || reserved != 0 {
                 return Err(EINVAL);
             }
-            let name = path(&p.space, ptr, len, &mut bytes)?;
+            let name = path(&mut p.space, ptr, len, &mut bytes)?;
             let mut entries = [DirEntryInfo::default(); 64];
             p.space
                 .prepare_write(dest, capacity * 48)

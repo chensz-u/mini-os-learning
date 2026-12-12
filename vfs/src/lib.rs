@@ -4,9 +4,7 @@
 extern crate alloc;
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
-#[cfg(feature = "file-probe")]
-use core::sync::atomic::AtomicUsize;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use easy_fs::{BlockDevice, EasyFileSystem, FsError, Inode};
 use spin::Mutex;
 
@@ -469,6 +467,8 @@ static REGISTRY: Mutex<[Option<Weak<FileObject>>; 128]> = Mutex::new([const { No
 static RECLAIMS: AtomicUsize = AtomicUsize::new(0);
 struct FileObject {
     inode: Arc<Inode>,
+    // Mapping pins also hold the object, but are not open file descriptions.
+    descriptions: AtomicUsize,
     unlinked: AtomicBool,
 }
 impl Drop for FileObject {
@@ -570,7 +570,7 @@ pub fn statfs(file_fds: usize) -> Result<mini_abi::FsInfo, isize> {
     let mut descriptions = 0;
     for weak in entries.iter().flatten() {
         if let Some(file) = weak.upgrade() {
-            descriptions += Arc::strong_count(&file) - 1;
+            descriptions += file.descriptions.load(Ordering::Relaxed);
             unlinked += usize::from(file.unlinked.load(Ordering::Relaxed));
         }
     }
@@ -683,6 +683,7 @@ pub fn open_at(cwd: &Arc<Inode>, path: &str, flags: usize) -> Result<OpenFile, i
         };
         let object = Arc::new(FileObject {
             inode,
+            descriptions: AtomicUsize::new(0),
             unlinked: AtomicBool::new(false),
         });
         *slot = Some(Arc::downgrade(&object));
@@ -691,6 +692,7 @@ pub fn open_at(cwd: &Arc<Inode>, path: &str, flags: usize) -> Result<OpenFile, i
     if flags & TRUNCATE != 0 {
         object.inode.try_clear().map_err(errno)?;
     }
+    object.descriptions.fetch_add(1, Ordering::Relaxed);
     Ok(OpenFile {
         object,
         offset: 0,
@@ -699,7 +701,47 @@ pub fn open_at(cwd: &Arc<Inode>, path: &str, flags: usize) -> Result<OpenFile, i
         append: flags & APPEND != 0,
     })
 }
+impl Drop for OpenFile {
+    fn drop(&mut self) {
+        self.object.descriptions.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// Keeps even an unlinked file alive without acquiring its descriptor lock.
+/// A page fault may occur while that same descriptor is delivering a read.
+#[derive(Clone)]
+pub struct FileMapping(Arc<FileObject>);
+
+impl FileMapping {
+    /// Compare identity even if a name has since been unlinked and recreated.
+    pub fn same_file(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    /// On error discard the unpublished buffer, including any partial transfer.
+    pub fn read_at(&self, offset: usize, bytes: &mut [u8]) -> Result<usize, isize> {
+        offset.checked_add(bytes.len()).ok_or(mini_abi::EINVAL)?;
+        self.0.inode.try_read_at(offset, bytes).map_err(errno)
+    }
+}
+
 impl OpenFile {
+    pub fn stat(&self) -> Result<mini_abi::FileStat, isize> {
+        Ok(mini_abi::FileStat {
+            version: 1,
+            inode: self.object.inode.inode_id() as u64,
+            size_bytes: self.object.inode.try_size().map_err(errno)? as u64,
+            links: u64::from(!self.object.unlinked.load(Ordering::Relaxed)),
+        })
+    }
+
+    pub fn mapping(&self) -> Result<FileMapping, isize> {
+        if !self.readable {
+            return Err(mini_abi::EBADF);
+        }
+        Ok(FileMapping(self.object.clone()))
+    }
+
     pub fn readable(&self) -> bool {
         self.readable
     }

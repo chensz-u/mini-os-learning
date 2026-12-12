@@ -78,6 +78,7 @@ PROGRAMS = {
     'cowdemo': ('USER cowdemo isolation=both-directions exit=31 released=3', [0]),
     'heapdemo': ('USER heapdemo lazy=4 zero=4 isolated=1 shrink=4 regrow-zero=4 bounds=4', [0]),
     'vmstat': (None, [0]),
+    'vmstat map': ('vmstat map source=anon first=0 private=255 reload=0 resident=0/1/0/1 released=1', [0]),
     'missing-program': ('[shell] exec failed=-2 (ENOENT)', [127]),
 }
 

@@ -117,7 +117,7 @@ impl UserMemory {
             resident_pages: self.frames.len(),
             heap_base: self.heap_base,
             brk: self.program_break,
-            heap_limit: heap::LIMIT,
+            heap_limit: self.heap_limit(),
             heap_reserved_pages: (self.program_break - self.heap_base).div_ceil(4096),
             heap_resident_pages: heap_pages,
             shared_pages: shared,
