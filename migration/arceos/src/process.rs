@@ -506,9 +506,14 @@ pub(crate) fn run(case: &str, image: &[u8]) {
     run_with_argument(case, image, None);
 }
 
-pub(crate) fn supervise(case: &str, image: &[u8], argument: Option<usize>) -> (usize, i32, bool) {
-    let (space, entry) = userspace::load(image).unwrap();
-    let (task, completion, pid) = userspace::prepare_task(&space, entry, argument, None).unwrap();
+pub(crate) fn supervise(
+    case: &str,
+    program: userspace::LoadedProgram,
+    argument: Option<usize>,
+) -> Result<(usize, i32, bool), isize> {
+    let userspace::LoadedProgram { space, entry } = program;
+    let (task, completion, pid) =
+        userspace::prepare_task(&space, entry, argument, None).map_err(memory_error)?;
     #[cfg(feature = "allocation-audit")]
     crate::heap_audit::bind(case, pid);
     println!("MINIOS ARCEOS process launch case={case} pid={pid}");
@@ -538,15 +543,16 @@ pub(crate) fn supervise(case: &str, image: &[u8], argument: Option<usize>) -> (u
         .wait_until(|| completion.reaped.load(Ordering::Acquire));
     let root = TABLE.lock()[0].take().unwrap();
     assert_eq!(root.pid, pid);
-    (
+    Ok((
         pid,
         completion.status.load(Ordering::Relaxed),
         root.blocked_observed,
-    )
+    ))
 }
 
 pub(crate) fn run_with_argument(case: &str, image: &[u8], argument: Option<usize>) {
-    let (pid, status, blocked) = supervise(case, image, argument);
+    let program = userspace::LoadedProgram::from_elf(image).expect("load test program");
+    let (pid, status, blocked) = supervise(case, program, argument).expect("start test task");
     assert_eq!(status, 23, "process program {case}");
     assert_eq!(blocked, !matches!(case, "preexited" | "orphan"));
     for _ in 0..10000 {

@@ -102,7 +102,13 @@ pub(super) fn close(pid: usize, fd: usize) -> isize {
     if old.is_none() {
         return mini_abi::EBADF;
     }
+    #[cfg(feature = "disk-shell")]
+    let file = matches!(old, Some(Entry::File(_)));
     release(old);
+    #[cfg(feature = "disk-shell")]
+    if file {
+        return crate::storage::check_close().map_or_else(|errno| errno, |_| 0);
+    }
     0
 }
 

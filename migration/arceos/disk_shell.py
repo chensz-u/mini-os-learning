@@ -1,5 +1,6 @@
 """Boot the original MiniOS Shell from a dedicated easy-fs disk on ArceOS."""
 import argparse
+from contextlib import contextmanager
 import datetime
 import json
 import os
@@ -13,7 +14,9 @@ import tempfile
 
 from firmware import FIRMWARE, FIRMWARE_SHA256
 from shell import ROOT, digest
-from shell_session import session, verify
+from shell_session import interactive, session, verify
+from boot_failures import check_boot_failures
+from disk_device import check_device
 
 # Keep the two kernels' normal on-disk application catalogs identical.
 sys.path.insert(0, str(ROOT))
@@ -125,14 +128,37 @@ def compare(reports):
         raise ValueError('directory and file did not allocate expected resources')
 
 
-def fresh_image(packer, target, image, apps, initial=None):
-    with tempfile.TemporaryDirectory(prefix='apps-', dir=image.parent) as tmp:
+@contextmanager
+def staged_apps(target, directory, apps, initial=None):
+    binaries = target / 'apps/riscv64gc-unknown-none-elf/release'
+    with tempfile.TemporaryDirectory(prefix='apps-', dir=directory) as tmp:
+        bundle = Path(tmp)
         for name in apps:
-            shutil.copyfile(target / 'apps/riscv64gc-unknown-none-elf/release' / name, Path(tmp) / name)
+            shutil.copyfile(binaries / name, bundle / name)
         if initial is not None:
-            shutil.copyfile(target / 'apps/riscv64gc-unknown-none-elf/release' / initial, Path(tmp) / 'io-init')
-        subprocess.run([packer, image, tmp], check=True)
-        return {p.name: dict(size=p.stat().st_size, sha256=digest(p)) for p in sorted(Path(tmp).iterdir())}
+            shutil.copyfile(binaries / initial, bundle / 'io-init')
+        yield bundle
+
+
+def fresh_image(packer, target, image, apps, initial=None):
+    with staged_apps(target, image.parent, apps, initial) as bundle:
+        subprocess.run([packer, image, bundle], check=True)
+        return {p.name: dict(size=p.stat().st_size, sha256=digest(p)) for p in sorted(bundle.iterdir())}
+
+
+def update_apps(target, image):
+    validate_private_image(image)
+    with staged_apps(target, image.parent, APPS) as bundle:
+        # Use the same offline transaction and QEMU-compatible lock as the legacy kernel.
+        env = dict(os.environ, MINIOS_ARCEOS_TARGET=str(target / 'host'))
+        completed = subprocess.run(
+            ['bash', 'migration/arceos/env.sh', sys.executable, 'scripts/fs_image.py',
+             '--image', image, '--apps', bundle, '--update'],
+            cwd=ROOT, env=env, text=True, capture_output=True)
+        if completed.returncode:
+            print(completed.stderr, end='', file=sys.stderr)
+            completed.check_returncode()
+        return completed.stdout.strip()
 
 
 def validate_private_image(image):
@@ -160,17 +186,24 @@ def disk_directory(out):
     return disks
 
 
-def qemu(binary, image):
+def qemu(binary, image, *, read_only=False):
     validate_private_image(image)
     if digest(FIRMWARE) != FIRMWARE_SHA256:
         raise ValueError('OpenSBI digest mismatch')
+    drive = f'if=none,file={image},format=raw,id=minios'
+    if read_only:
+        drive += ',readonly=on'
     return ['qemu-system-riscv64', '-machine', 'virt', '-m', '128M', '-smp', '1',
             '-bios', str(FIRMWARE), '-device', f'loader,file={binary},addr=0x80200000',
-            '-drive', f'if=none,file={image},format=raw,id=minios',
+            '-drive', drive,
             '-device', 'virtio-blk-device,drive=minios', '-nographic', '-no-reboot']
 
 
-def main(check=False):
+class ImageUnavailable(ValueError):
+    """The selected mode needs a pre-existing private Shell image."""
+
+
+def main(check=False, update=False, read_only=False):
     out = ROOT / 'build/arceos'
     out.mkdir(parents=True, exist_ok=True)
     record = dict(status='building', boots=[],
@@ -178,14 +211,32 @@ def main(check=False):
     result = out / 'disk-shell-result.json'
     result.write_text(json.dumps(record, indent=2))
     try:
-        target, packer = build('disk-shell', out / 'disk-shell-build.log')
         disks = disk_directory(out)
+        if read_only or update:
+            # Reject a missing disk before compiling. The actual consumer
+            # validates the image again after the build.
+            option = '--read-only' if read_only else '--update'
+            image = disks / 'shell.img'
+            try:
+                validate_private_image(image)
+            except (FileNotFoundError, ValueError) as error:
+                message = f'{option} requires an existing private 32 MiB disk at {image}'
+                record['error'] = message
+                raise ImageUnavailable(message) from error
+        target, packer = build('disk-shell', out / 'disk-shell-build.log')
         directory = Path(tempfile.mkdtemp(prefix='check-', dir=disks)) if check else disks
         image = directory / 'shell.img'
-        if not image.exists() and not image.is_symlink():
+        if update:
+            validate_private_image(image)
+            record.update(image=str(image.relative_to(ROOT)), before_sha256=digest(image))
+            record['transaction'] = update_apps(target, image)
+            record.update(status='updated', after_sha256=digest(image))
+            print(record['transaction'], flush=True)
+            return
+        if not read_only and not image.exists() and not image.is_symlink():
             record['seeded_apps'] = fresh_image(packer, target, image, APPS)
         binary = out / 'arceos_riscv64-qemu-virt.bin'
-        command = qemu(binary, image)
+        command = qemu(binary, image, read_only=read_only)
         record.update(command=command, image=str(image.relative_to(ROOT)), elf_sha256=digest(binary.with_suffix('.elf')),
                       binary_sha256=digest(binary), firmware_sha256=FIRMWARE_SHA256)
         if check:
@@ -206,11 +257,16 @@ def main(check=False):
                 boot['offline'] = subprocess.check_output([packer, image, '--check'], text=True).strip()
                 print(f'boot {i}: {boot["offline"]}', flush=True)
             compare(reports)
+            record['device'] = []
+            check_device(binary, image, out, qemu, record['device'],
+                         target / 'apps/riscv64gc-unknown-none-elf/release', packer)
+            record['rejections'] = []
+            check_boot_failures(packer, binary, out, directory, qemu, record['rejections'])
             # Only this run's freshly created test image is disposable.
             image.unlink()
             directory.rmdir()
         else:
-            subprocess.run(command, check=True)
+            interactive(command, sys.stdout.buffer)
         record['status'] = 'passed' if check else 'exited'
     except BaseException:
         record['status'] = 'failed'
@@ -222,5 +278,12 @@ def main(check=False):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--check', action='store_true', help='verify three boots on one fresh test image')
-    main(parser.parse_args().check)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--check', action='store_true', help='verify persistent boots and rejected boot images')
+    mode.add_argument('--update', action='store_true', help='update programs on the existing offline ArceOS disk')
+    mode.add_argument('--read-only', action='store_true', help='boot an existing private disk with writes disabled')
+    args = parser.parse_args()
+    try:
+        main(args.check, args.update, args.read_only)
+    except ImageUnavailable as error:
+        parser.error(str(error))

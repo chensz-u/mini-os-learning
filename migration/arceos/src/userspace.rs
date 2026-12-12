@@ -53,7 +53,22 @@ impl Drop for UserTask {
     }
 }
 
-pub(crate) fn load(image: &[u8]) -> Result<(AddrSpace, usize), axerrno::AxError> {
+pub(crate) struct LoadedProgram {
+    pub space: AddrSpace,
+    pub entry: usize,
+}
+
+impl LoadedProgram {
+    pub fn from_elf(image: &[u8]) -> Result<Self, isize> {
+        let (space, entry) = load(image).map_err(|error| match error {
+            axerrno::AxError::NoMemory => mini_abi::ENOMEM,
+            _ => mini_abi::EINVAL,
+        })?;
+        Ok(Self { space, entry })
+    }
+}
+
+fn load(image: &[u8]) -> Result<(AddrSpace, usize), axerrno::AxError> {
     let elf = ElfImage::parse(image, USER_LOW, STACK_BOTTOM - 4096)
         .map_err(|_| axerrno::AxError::InvalidInput)?;
     let pages = elf

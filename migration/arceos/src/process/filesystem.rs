@@ -113,11 +113,7 @@ pub(super) fn dispatch(pid: usize, op: usize, [a, b, c]: [usize; 3]) -> Result<i
                     return Ok(slot as isize);
                 }
                 CHDIR => {
-                    let inode = storage::resolve(&cwd, name)?;
-                    if !inode.is_dir() {
-                        return Err(ENOTDIR);
-                    }
-                    p.cwd = inode;
+                    p.cwd = storage::resolve_dir(&cwd, name)?;
                 }
                 MKDIR => storage::mkdir_at(&cwd, name)?,
                 UNLINK => storage::unlink_at(&cwd, name)?,

@@ -6,6 +6,26 @@ import subprocess
 import time
 
 
+def interactive(command, terminal):
+    """Forward prompts immediately, retaining only the end of the serial stream."""
+    tail = b''
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0) as child:
+        try:
+            while chunk := child.stdout.read(65536):
+                terminal.write(chunk)
+                terminal.flush()
+                tail = (tail + chunk)[-4096:]
+            status = child.wait()
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait()
+    if status:
+        raise subprocess.CalledProcessError(status, command)
+    if tail.rstrip(b'\r\n').splitlines()[-1:] != [b'MINIOS ARCEOS shell stopped status=0']:
+        raise RuntimeError('QEMU exited without a clean MiniOS Shell shutdown')
+
+
 def session(command, log, commands, timeout=60):
     """Send each command after its own prompt, preserve all raw serial output."""
     return exchange(command, log, [(b'mini-os> ', cmd.encode() + b'\n') for cmd in commands], timeout)
@@ -62,8 +82,8 @@ PROGRAMS = {
 }
 
 
-def verify(text, commands, programs=PROGRAMS):
-    if any(word in text for word in ('USER PANIC', 'panicked at', 'Unhandled trap')):
+def verify(text, commands, programs=PROGRAMS, *, sync_error=None, exec_errors=None):
+    if any(word in text for word in ('USER PANIC', 'KERNEL PANIC', 'panicked at', 'Unhandled trap')):
         raise AssertionError('unexpected panic or kernel trap')
     sections = text.split('mini-os> ')
     if len(sections) != len(commands) + 1 or '[shell] user mode ready' not in sections[0]:
@@ -93,8 +113,11 @@ def verify(text, commands, programs=PROGRAMS):
                 fork = f'MINIOS ARCEOS process fork parent={root} child={pid} mode=cow'
                 finished = f'MINIOS ARCEOS process exit pid={pid} status={status}'
                 waited = f'MINIOS ARCEOS process waited parent={root} child={pid} status={status}'
-                if cmd == 'missing-program':
-                    exec_record = f'MINIOS ARCEOS exec rejected pid={pid} error=-2'
+                error = -2 if cmd == 'missing-program' else (exec_errors or {}).get(cmd)
+                if error is not None:
+                    exec_record = f'MINIOS ARCEOS exec rejected pid={pid} error={error}'
+                    if f'MINIOS ARCEOS exec committed pid={pid} ' in tail:
+                        raise AssertionError(f'{cmd}: rejected exec also committed')
                 else:
                     executed = re.findall(rf'^MINIOS ARCEOS exec committed pid={pid} api=1008 old_root=0x[0-9a-f]+ new_root=0x[0-9a-f]+ argc=[1-9]\d* entry=0x[0-9a-f]+ sp=0x[0-9a-f]+$', tail, re.M)
                     if len(executed) != 1:
@@ -116,5 +139,13 @@ def verify(text, commands, programs=PROGRAMS):
                     raise AssertionError('vmstat: inconsistent counters')
                 if not re.search(r'^events: global_copies=\d+ unique_reuses=\d+ lazy=\d+ process_copies=\d+ process_lazy=\d+ mode=0$', tail, re.M):
                     raise AssertionError('vmstat: missing default COW mode')
-        if cmd == 'shutdown' and not re.search(r'^MINIOS ARCEOS shell stopped status=0$', tail, re.M):
-            raise AssertionError('Shell did not shut down cleanly')
+        if cmd == 'shutdown':
+            stopped = ('MINIOS ARCEOS boot failed stage=sync errno=-5' if sync_error else
+                       'MINIOS ARCEOS shell stopped status=0')
+            exit_line = f'MINIOS ARCEOS process exit pid={root} status=0'
+            terminal = [line for line in text.splitlines() if line.startswith(
+                ('MINIOS ARCEOS shell stopped', 'MINIOS ARCEOS boot failed',
+                 f'MINIOS ARCEOS process exit pid={root} '))]
+            expected = [exit_line, sync_error, stopped] if sync_error else [exit_line, stopped]
+            if terminal != [exit_line, stopped] or tail.rstrip('\n').splitlines() != expected:
+                raise AssertionError(f'unexpected Shell shutdown: {tail!r}')

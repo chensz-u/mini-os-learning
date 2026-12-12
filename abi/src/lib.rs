@@ -39,6 +39,7 @@ pub const ENOENT: isize = -2;
 pub const EBADF: isize = -9;
 pub const EAGAIN: isize = -11;
 pub const ENOSPC: isize = -28;
+pub const EROFS: isize = -30;
 pub const ENOMEM: isize = -12;
 pub const EMFILE: isize = -24;
 pub const ENFILE: isize = -23;
@@ -125,6 +126,7 @@ pub fn errno_name(error: isize) -> &'static str {
         ENFILE => "ENFILE",
         EPIPE => "EPIPE",
         ENOSPC => "ENOSPC",
+        EROFS => "EROFS",
         ENOSYS => "ENOSYS",
         _ => "UNKNOWN",
     }
@@ -220,6 +222,7 @@ mod directory_tests {
             (-17, "EEXIST"),
             (-20, "ENOTDIR"),
             (-21, "EISDIR"),
+            (-30, "EROFS"),
             (-34, "ERANGE"),
             (-36, "ENAMETOOLONG"),
             (-39, "ENOTEMPTY"),

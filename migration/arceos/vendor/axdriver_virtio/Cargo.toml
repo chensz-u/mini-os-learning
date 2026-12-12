@@ -1,0 +1,26 @@
+[package]
+name = "axdriver_virtio"
+edition = "2021"
+description = "Wrappers of some devices in the `virtio-drivers` crate, that implement traits in the `axdriver_base` series crates"
+documentation = "https://arceos-org.github.io/axdriver_crates/axdriver_virtio"
+keywords = ["arceos", "driver", "vritio"]
+# MiniOS: retain the upstream workspace metadata without a second workspace.
+version = "0.1.2"
+authors = ["Yuekai Jia <equation618@gmail.com>"]
+license = "GPL-3.0-or-later OR Apache-2.0 OR MulanPSL-2.0"
+homepage = "https://github.com/arceos-org/arceos"
+repository = "https://github.com/arceos-org/axdriver_crates"
+categories = ["os", "no-std", "hardware-support"]
+publish = false
+
+[features]
+block = ["axdriver_block"]
+net = ["axdriver_net"]
+gpu = ["axdriver_display"]
+
+[dependencies]
+axdriver_base = { git = "https://github.com/arceos-org/axdriver_crates.git", tag = "v0.1.2" }
+axdriver_block = { git = "https://github.com/arceos-org/axdriver_crates.git", tag = "v0.1.2", optional = true }
+axdriver_net = { git = "https://github.com/arceos-org/axdriver_crates.git", tag = "v0.1.2", optional = true }
+axdriver_display = { git = "https://github.com/arceos-org/axdriver_crates.git", tag = "v0.1.2", optional = true }
+virtio-drivers = "0.7.4"

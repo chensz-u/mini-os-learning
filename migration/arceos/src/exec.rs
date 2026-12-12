@@ -81,11 +81,8 @@ fn exec_image(_pid: usize, args: &[&str]) -> Result<PreparedProgram, isize> {
         "exec-fault" => include_bytes!(concat!(env!("OUT_DIR"), "/exec-fault.elf")),
         _ => return Err(mini_abi::ENOENT),
     };
-    let (space, entry) = userspace::load(image).map_err(|e| match e {
-        axerrno::AxError::NoMemory => mini_abi::ENOMEM,
-        _ => mini_abi::EINVAL,
-    })?;
-    let mut sp = 0x800000usize;
+    let userspace::LoadedProgram { space, entry } = userspace::LoadedProgram::from_elf(image)?;
+    let mut sp = userspace::USER_END;
     let mut pointers = [0usize; 16];
     for (index, arg) in args.iter().enumerate().rev() {
         sp -= arg.len() + 1;

@@ -6,9 +6,10 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 
 from firmware import FIRMWARE, FIRMWARE_SHA256
-from shell_session import PROGRAMS, session, verify
+from shell_session import PROGRAMS, interactive, session, verify
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -51,7 +52,7 @@ def main(check=False):
             verify(serial, commands)
             print(f'ArceOS user Shell: {len(commands)} commands verified')
         else:
-            subprocess.run(command, check=True)
+            interactive(command, sys.stdout.buffer)
         record['status'] = 'passed' if check else 'exited'
     except BaseException:
         record['status'] = 'failed'

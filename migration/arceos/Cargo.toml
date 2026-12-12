@@ -42,3 +42,6 @@ panic = "abort"
 [patch.crates-io]
 axcpu = { path = "vendor/axcpu" }
 axplat-riscv64-qemu-virt = { path = "vendor/axplat-riscv64-qemu-virt" }
+
+[patch."https://github.com/arceos-org/axdriver_crates.git"]
+axdriver_virtio = { path = "vendor/axdriver_virtio" }

@@ -52,7 +52,7 @@ setup 将 nightly-2025-05-20、构建工具及缓存安装到 `$HOME/.cache/mini
 
 ## 尚待迁移
 
-exec/execv 已接入独立新空间准备与一次提交，保留 PID、父子关系及等待对象；参数复制、失败回滚与后续调度见 [EXEC.md](EXEC.md)。目前从内置测试 ELF 目录装载，不支持磁盘程序，也不等价于 Linux execve。
+exec/execv 已接入独立新空间准备与一次提交，保留 PID、父子关系及等待对象；参数复制、失败回滚与后续调度见 [EXEC.md](EXEC.md)。纯内存入口从内置 ELF 目录装载；磁盘入口从 easy-fs 路径装载，裸命令先查 cwd，再查根目录。
 
 按需堆已接入 BRK、按页物化和缩堆回收，另有固定种子的父子进程堆负载及分配失败审计，见 [HEAP.md](HEAP.md)。原用户 Shell 已可通过标准描述符、匿名管道和 execv 从内置目录运行命令。磁盘文件及目录的迁移进度单独记录。COW 已覆盖用户写缺页、内核跨页写回与失败后重试，不意味着原普通应用已整体兼容。调度/等待队列及其他模块仍有不可恢复分配路径，不宣称全局 OOM 已解决。
 
@@ -63,6 +63,14 @@ ArceOS 的 `axstd::process::exit` 关闭整机，不可用作用户进程 exit�
 在仓库根目录执行 `python3 migration/arceos/disk_shell.py`。首次启动会在 `build/arceos/disks/shell.img` 创建专用的 32 MiB easy-fs 镜像，按原系统普通应用清单写入 29 个程序和空的 `note.txt`。以后启动复用该文件，修改会保留。普通应用更新后，已有镜像继续使用原有的程序。
 
 验收入口 `python3 migration/arceos/disk_shell.py --check` 每次新建测试镜像，通过三个独立 QEMU 进程检查创建、重启读回、删除和空间回收。旧工作区的手动镜像有独立路径。[磁盘迁移记录](../../docs/iterations/2026-12-01-arceos-disk-shell.md)
+
+同一入口还会用三个独立临时镜像验证无效超级块、缺少 `shell` 和截断 ELF。失败日志给出阶段和 errno，验收会比较每个镜像启动前后的 SHA256。[启动与装载边界](../../docs/iterations/2026-12-12-arceos-boot.md)
+
+只读查看已有的专用镜像时运行 `python3 migration/arceos/disk_shell.py --read-only`。文件不存在时启动器直接报错。读文件和执行程序仍可用，写入、删除和创建目录会收到 `EROFS (-30)`。旧版用户程序可能把 -30 显示为 UNKNOWN。
+
+`--check` 还会在临时副本上测试 VirtIO 只读、扇区读写错误、关机刷新失败和重启读回。故障由 QEMU 的 blkdebug 注入，内核不提供注入接口。遇到 `disk state=aborted` 应保留原镜像，在副本上离线检查后再决定如何恢复。见[设备错误和缓存一致性](../../docs/iterations/2026-12-12-arceos-disk-io.md)。
+
+使用 `python3 migration/arceos/disk_upgrade.py` 验证从 v0.4.1 镜像升级。入口会在临时目录构建历史内核，要求本地 Git 包含历史提交，并具备原内核和 ArceOS 两套构建环境。升级自己的专用盘前先关机并备份，再用 `python3 migration/arceos/disk_shell.py --update` 更新镜像内的应用。
 
 文件描述符与阻塞管道的目标系统验收使用 `python3 migration/arceos/io_audit.py`。可用 `--case fd` 或 `--case pipe` 选择其一。[生命周期记录](../../docs/iterations/2026-12-01-arceos-io-lifecycle.md)
 

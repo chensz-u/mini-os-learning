@@ -19,18 +19,15 @@ const APPEND: usize = mini_abi::OPEN_APPEND;
 static ROOT: Mutex<Option<Arc<Inode>>> = Mutex::new(None);
 
 pub fn mount(disk: Arc<dyn BlockDevice>) -> bool {
-    let mut superblock = [0u8; easy_fs::BLOCK_SZ];
-    disk.read_block(0, &mut superblock);
-    if !valid_superblock(&superblock) {
-        return false;
-    }
-    let filesystem = EasyFileSystem::open(disk);
+    try_mount(disk).is_ok()
+}
+
+pub fn try_mount(disk: Arc<dyn BlockDevice>) -> Result<(), isize> {
+    let filesystem = EasyFileSystem::open_checked(disk, valid_superblock).map_err(errno)?;
     let root = Arc::new(EasyFileSystem::root_inode(&filesystem));
-    if tree_usage(&root).is_err() {
-        return false;
-    }
+    tree_usage(&root)?;
     *ROOT.lock() = Some(root);
-    true
+    Ok(())
 }
 
 fn valid_superblock(bytes: &[u8; easy_fs::BLOCK_SZ]) -> bool {
@@ -97,7 +94,7 @@ fn depth(inode: &Arc<Inode>) -> Result<usize, isize> {
         seen[level] = id;
         let parent = node.parent_id().map_err(errno)?;
         node = node.inode_by_id(parent).map_err(errno)?;
-        if !node.is_dir() {
+        if !node.try_is_dir().map_err(errno)? {
             return Err(mini_abi::EIO);
         }
     }
@@ -105,7 +102,7 @@ fn depth(inode: &Arc<Inode>) -> Result<usize, isize> {
 }
 
 fn step(current: &Arc<Inode>, part: &str) -> Result<Arc<Inode>, isize> {
-    if !current.is_dir() {
+    if !current.try_is_dir().map_err(errno)? {
         return Err(mini_abi::ENOTDIR);
     }
     match part {
@@ -113,7 +110,10 @@ fn step(current: &Arc<Inode>, part: &str) -> Result<Arc<Inode>, isize> {
         ".." => current
             .inode_by_id(current.parent_id().map_err(errno)?)
             .map_err(errno),
-        _ => current.find(part).ok_or(mini_abi::ENOENT),
+        _ => current
+            .try_find(part)
+            .map_err(errno)?
+            .ok_or(mini_abi::ENOENT),
     }
 }
 
@@ -126,11 +126,11 @@ pub fn resolve(cwd: &Arc<Inode>, path: &str) -> Result<Arc<Inode>, isize> {
     };
     for part in path.split('/').filter(|part| !part.is_empty()) {
         current = step(&current, part)?;
-        if current.is_dir() {
+        if current.try_is_dir().map_err(errno)? {
             depth(&current)?;
         }
     }
-    if path.ends_with('/') && !current.is_dir() {
+    if path.ends_with('/') && !current.try_is_dir().map_err(errno)? {
         return Err(mini_abi::ENOTDIR);
     }
     Ok(current)
@@ -146,13 +146,13 @@ fn parent<'a>(cwd: &Arc<Inode>, path: &'a str) -> Result<(Arc<Inode>, &'a str), 
     };
     while let Some(part) = parts.next() {
         if parts.peek().is_none() {
-            if !current.is_dir() {
+            if !current.try_is_dir().map_err(errno)? {
                 return Err(mini_abi::ENOTDIR);
             }
             return Ok((current, part));
         }
         current = step(&current, part)?;
-        if current.is_dir() {
+        if current.try_is_dir().map_err(errno)? {
             depth(&current)?;
         }
     }
@@ -171,7 +171,7 @@ fn tree_usage(root: &Arc<Inode>) -> Result<(usize, usize), isize> {
     let mut count = 0;
     let mut bytes = 0usize;
     while let Some((dir, level)) = pending.pop() {
-        if !dir.is_dir() || level > 8 || visited == seen.len() {
+        if !dir.try_is_dir().map_err(errno)? || level > 8 || visited == seen.len() {
             return Err(mini_abi::EIO);
         }
         let id = dir.inode_id();
@@ -180,7 +180,7 @@ fn tree_usage(root: &Arc<Inode>) -> Result<(usize, usize), isize> {
         }
         seen[visited] = id;
         visited += 1;
-        for name in dir.ls() {
+        for name in dir.try_ls().map_err(errno)? {
             if !valid_name(&name) {
                 return Err(mini_abi::EIO);
             }
@@ -188,17 +188,18 @@ fn tree_usage(root: &Arc<Inode>) -> Result<(usize, usize), isize> {
             if count > ENTRY_LIMIT {
                 return Err(mini_abi::ENOSPC);
             }
-            let child = dir.find(&name).ok_or(mini_abi::EIO)?;
-            if child.is_dir() {
+            let child = dir.try_find(&name).map_err(errno)?.ok_or(mini_abi::EIO)?;
+            if child.try_is_dir().map_err(errno)? {
                 if child.parent_id().map_err(errno)? != id {
                     return Err(mini_abi::EIO);
                 }
                 pending.push((child, level + 1));
             } else {
-                if child.size() > FILE_LIMIT {
+                let size = child.try_size().map_err(errno)?;
+                if size > FILE_LIMIT {
                     return Err(mini_abi::ENOSPC);
                 }
-                bytes = bytes.checked_add(child.size()).ok_or(mini_abi::EIO)?;
+                bytes = bytes.checked_add(size).ok_or(mini_abi::EIO)?;
             }
         }
     }
@@ -208,17 +209,27 @@ fn tree_usage(root: &Arc<Inode>) -> Result<(usize, usize), isize> {
     Ok((count, bytes))
 }
 
+// Check the resolved directory's mount before dirtying metadata or publishing
+// a writable handle. The device access mode is fixed for its entire lifetime.
+fn require_writable(dir: &Inode) -> Result<(), isize> {
+    if dir.read_only() {
+        return Err(mini_abi::EROFS);
+    }
+    Ok(())
+}
+
 pub fn mkdir_at(cwd: &Arc<Inode>, path: &str) -> Result<(), isize> {
     let (dir, name) = parent(cwd, path)?;
     if !valid_name(name) {
         return Err(mini_abi::EINVAL);
     }
-    if let Some(inode) = dir.find(name) {
-        if path.ends_with('/') && !inode.is_dir() {
+    if let Some(inode) = dir.try_find(name).map_err(errno)? {
+        if path.ends_with('/') && !inode.try_is_dir().map_err(errno)? {
             return Err(mini_abi::ENOTDIR);
         }
         return Err(mini_abi::EEXIST);
     }
+    require_writable(&dir)?;
     if depth(&dir)? >= 8 {
         return Err(mini_abi::ENAMETOOLONG);
     }
@@ -238,15 +249,16 @@ pub fn rmdir_at(cwd: &Arc<Inode>, path: &str, busy: impl FnOnce(u32) -> bool) ->
     if inode.inode_id() == 0 {
         return Err(mini_abi::EBUSY);
     }
-    if !inode.is_dir() {
+    if !inode.try_is_dir().map_err(errno)? {
         return Err(mini_abi::ENOTDIR);
     }
-    if !inode.ls().is_empty() {
+    if !inode.try_ls().map_err(errno)?.is_empty() {
         return Err(mini_abi::ENOTEMPTY);
     }
     if busy(inode.inode_id()) {
         return Err(mini_abi::EBUSY);
     }
+    require_writable(&dir)?;
     dir.remove_dir_checked(name).map_err(errno)
 }
 
@@ -258,15 +270,18 @@ pub fn cwd_path(cwd: &Arc<Inode>, output: &mut [u8; 255]) -> Result<usize, isize
         let parent = node
             .inode_by_id(node.parent_id().map_err(errno)?)
             .map_err(errno)?;
-        let name = parent
-            .ls()
-            .into_iter()
-            .find(|name| {
-                parent
-                    .find(name)
-                    .is_some_and(|entry| entry.inode_id() == node.inode_id())
-            })
-            .ok_or(mini_abi::EIO)?;
+        let mut found = None;
+        for name in parent.try_ls().map_err(errno)? {
+            let entry = parent
+                .try_find(&name)
+                .map_err(errno)?
+                .ok_or(mini_abi::EIO)?;
+            if entry.inode_id() == node.inode_id() {
+                found = Some(name);
+                break;
+            }
+        }
+        let name = found.ok_or(mini_abi::EIO)?;
         begin = begin
             .checked_sub(name.len() + 1)
             .ok_or(mini_abi::ENAMETOOLONG)?;
@@ -283,26 +298,38 @@ pub fn cwd_path(cwd: &Arc<Inode>, output: &mut [u8; 255]) -> Result<usize, isize
     Ok(len)
 }
 
+pub fn resolve_dir(cwd: &Arc<Inode>, path: &str) -> Result<Arc<Inode>, isize> {
+    let inode = resolve(cwd, path)?;
+    if !inode.try_is_dir().map_err(errno)? {
+        return Err(mini_abi::ENOTDIR);
+    }
+    Ok(inode)
+}
+
 pub fn directory_at(
     cwd: &Arc<Inode>,
     path: &str,
     start: usize,
     entries: &mut [mini_abi::DirEntryInfo],
 ) -> Result<usize, isize> {
-    let dir = resolve(cwd, path)?;
-    if !dir.is_dir() {
-        return Err(mini_abi::ENOTDIR);
-    }
+    let dir = resolve_dir(cwd, path)?;
     let mut count = 0;
-    for name in dir.ls().iter().skip(start).take(entries.len()) {
-        let inode = dir.find(name).ok_or(mini_abi::EIO)?;
+    for name in dir
+        .try_ls()
+        .map_err(errno)?
+        .iter()
+        .skip(start)
+        .take(entries.len())
+    {
+        let inode = dir.try_find(name).map_err(errno)?.ok_or(mini_abi::EIO)?;
         entries[count].name = [0; 32];
         entries[count].name[..name.len()].copy_from_slice(name.as_bytes());
-        entries[count].kind = if inode.is_dir() { 2 } else { 1 };
-        entries[count].size = if inode.is_dir() {
+        let is_dir = inode.try_is_dir().map_err(errno)?;
+        entries[count].kind = if is_dir { 2 } else { 1 };
+        entries[count].size = if is_dir {
             0
         } else {
-            inode.size() as u64
+            inode.try_size().map_err(errno)? as u64
         };
         count += 1;
     }
@@ -314,14 +341,14 @@ pub fn read_program_at(cwd: &Arc<Inode>, name: &str) -> Result<Vec<u8>, isize> {
         Err(mini_abi::ENOENT) if !name.contains('/') => resolve(&root(), name)?,
         result => result?,
     };
-    if inode.is_dir() {
+    if inode.try_is_dir().map_err(errno)? {
         return Err(mini_abi::EISDIR);
     }
     read_inode_program(&inode)
 }
 
 fn read_inode_program(inode: &Inode) -> Result<Vec<u8>, isize> {
-    let size = inode.size();
+    let size = inode.try_size().map_err(errno)?;
     if size > FILE_LIMIT {
         return Err(mini_abi::EINVAL);
     }
@@ -330,7 +357,7 @@ fn read_inode_program(inode: &Inode) -> Result<Vec<u8>, isize> {
         .try_reserve_exact(size)
         .map_err(|_| mini_abi::ENOMEM)?;
     bytes.resize(size, 0);
-    if inode.read_at(0, &mut bytes) != size {
+    if inode.try_read_at(0, &mut bytes).map_err(errno)? != size {
         return Err(mini_abi::EIO);
     }
     Ok(bytes)
@@ -342,8 +369,11 @@ pub fn read_program(name: &str) -> Result<Vec<u8>, isize> {
         return Err(mini_abi::EINVAL);
     }
     let root = ROOT.lock().as_ref().ok_or(mini_abi::ENOENT)?.clone();
-    let inode = root.find(name).ok_or(mini_abi::ENOENT)?;
-    let size = inode.size();
+    let inode = root
+        .try_find(name)
+        .map_err(errno)?
+        .ok_or(mini_abi::ENOENT)?;
+    let size = inode.try_size().map_err(errno)?;
     if size > FILE_LIMIT {
         return Err(mini_abi::EINVAL);
     }
@@ -352,7 +382,7 @@ pub fn read_program(name: &str) -> Result<Vec<u8>, isize> {
         .try_reserve_exact(size)
         .map_err(|_| mini_abi::ENOMEM)?;
     bytes.resize(size, 0);
-    if inode.read_at(0, &mut bytes) != size {
+    if inode.try_read_at(0, &mut bytes).map_err(errno)? != size {
         return Err(mini_abi::EINVAL);
     }
     Ok(bytes)
@@ -360,28 +390,53 @@ pub fn read_program(name: &str) -> Result<Vec<u8>, isize> {
 
 pub fn directory(start: usize, entries: &mut [mini_abi::FileInfo]) -> Result<usize, isize> {
     let root = ROOT.lock().as_ref().ok_or(mini_abi::ENOENT)?.clone();
-    let names = root.ls();
     let mut count = 0;
-    for name in names
-        .iter()
-        .filter(|name| root.find(name).is_some_and(|inode| !inode.is_dir()))
-        .skip(start)
-        .take(entries.len())
-    {
+    let mut skip = start;
+    for name in root.try_ls().map_err(errno)? {
+        if count == entries.len() {
+            break;
+        }
+        let inode = root.try_find(&name).map_err(errno)?.ok_or(mini_abi::EIO)?;
+        if inode.try_is_dir().map_err(errno)? {
+            continue;
+        }
+        if skip != 0 {
+            skip -= 1;
+            continue;
+        }
         let entry = &mut entries[count];
         entry.name = [0; 32];
         entry.name[..name.len()].copy_from_slice(name.as_bytes());
-        entry.size = root.find(name).ok_or(mini_abi::ENOENT)?.size();
+        entry.size = inode.try_size().map_err(errno)?;
         count += 1;
     }
     Ok(count)
 }
 
-/// Flush easy-fs caches to the polling block driver. Use QEMU cache=writethrough;
-/// virtio-drivers 0.1.0 has no block flush API. This is normal-close durability,
-/// without journaling or power-loss/crash recovery guarantees.
+/// Write dirty easy-fs cache entries to the device. Device-level FLUSH belongs
+/// to the platform adapter (ArceOS). The legacy driver uses writethrough.
 pub fn sync() {
-    easy_fs::block_cache_sync_all();
+    try_sync().expect("infallible filesystem sync")
+}
+
+// Drop has no return channel. On this single mounted volume, surface a failed
+// final reclamation at the next file close or sync, including session shutdown.
+static DEFERRED_IO_ERROR: AtomicBool = AtomicBool::new(false);
+
+pub fn check_close() -> Result<(), isize> {
+    if DEFERRED_IO_ERROR.swap(false, Ordering::Relaxed) {
+        return Err(mini_abi::EIO);
+    }
+    Ok(())
+}
+
+pub fn try_sync() -> Result<(), isize> {
+    let pending = check_close();
+    if mounted_root().is_some_and(|root| root.aborted()) {
+        return Err(mini_abi::EIO);
+    }
+    easy_fs::try_block_cache_sync_all().map_err(errno)?;
+    pending
 }
 
 // Weak registry establishes inode identity without keeping deleted files alive.
@@ -399,7 +454,11 @@ impl Drop for FileObject {
         if self.unlinked.load(Ordering::Relaxed) {
             // Inode ownership and directory detachment were already established.
             // Reclaim allocates no preparation vector and cannot run out of disk.
-            self.inode.reclaim().expect("owned detached file inode");
+            match self.inode.reclaim() {
+                Ok(()) => {}
+                Err(FsError::Io) => DEFERRED_IO_ERROR.store(true, Ordering::Relaxed),
+                Err(error) => panic!("owned detached file inode: {:?}", error),
+            }
             #[cfg(file_probe)]
             RECLAIMS.fetch_add(1, Ordering::Relaxed);
         }
@@ -407,6 +466,7 @@ impl Drop for FileObject {
 }
 fn errno(error: FsError) -> isize {
     match error {
+        FsError::ReadOnly => mini_abi::EROFS,
         FsError::NoSpace => mini_abi::ENOSPC,
         FsError::NoMemory => mini_abi::ENOMEM,
         FsError::NotFound => mini_abi::ENOENT,
@@ -415,7 +475,7 @@ fn errno(error: FsError) -> isize {
         FsError::NotDir => mini_abi::ENOTDIR,
         FsError::IsDir => mini_abi::EISDIR,
         FsError::NotEmpty => mini_abi::ENOTEMPTY,
-        FsError::Corrupt => mini_abi::EIO,
+        FsError::Corrupt | FsError::Io => mini_abi::EIO,
     }
 }
 pub fn prune() {
@@ -430,15 +490,13 @@ fn logical_usage(
     root: &Arc<Inode>,
     entries: &[Option<Weak<FileObject>>; 128],
 ) -> Result<usize, isize> {
-    let visible = tree_usage(root)?.1;
-    Ok(visible
-        + entries
-            .iter()
-            .flatten()
-            .filter_map(Weak::upgrade)
-            .filter(|file| file.unlinked.load(Ordering::Relaxed))
-            .map(|file| file.inode.size())
-            .sum::<usize>())
+    let mut bytes = tree_usage(root)?.1;
+    for file in entries.iter().flatten().filter_map(Weak::upgrade) {
+        if file.unlinked.load(Ordering::Relaxed) {
+            bytes += file.inode.try_size().map_err(errno)?;
+        }
+    }
+    Ok(bytes)
 }
 
 pub fn unlink(name: &str) -> Result<(), isize> {
@@ -451,7 +509,7 @@ pub fn unlink(name: &str) -> Result<(), isize> {
 pub fn unlink_at(cwd: &Arc<Inode>, path: &str) -> Result<(), isize> {
     let (dir, name) = parent(cwd, path)?;
     let inode = resolve(cwd, path)?;
-    if inode.is_dir() {
+    if inode.try_is_dir().map_err(errno)? {
         return Err(mini_abi::EISDIR);
     }
     unlink_from(&dir, name)
@@ -459,8 +517,8 @@ pub fn unlink_at(cwd: &Arc<Inode>, path: &str) -> Result<(), isize> {
 fn unlink_from(dir: &Arc<Inode>, name: &str) -> Result<(), isize> {
     prune();
     let entries = REGISTRY.lock();
-    let inode = dir.find(name).ok_or(mini_abi::ENOENT)?;
-    if inode.is_dir() {
+    let inode = dir.try_find(name).map_err(errno)?.ok_or(mini_abi::ENOENT)?;
+    if inode.try_is_dir().map_err(errno)? {
         return Err(mini_abi::EISDIR);
     }
     let object = entries
@@ -468,7 +526,8 @@ fn unlink_from(dir: &Arc<Inode>, name: &str) -> Result<(), isize> {
         .flatten()
         .filter_map(Weak::upgrade)
         .find(|object| object.inode.inode_id() == inode.inode_id());
-    dir.detach(name).map_err(errno)?;
+    require_writable(dir)?;
+    dir.detach_deferred(name).map_err(errno)?;
     if let Some(object) = object {
         object.unlinked.store(true, Ordering::Relaxed);
     } else {
@@ -477,20 +536,26 @@ fn unlink_from(dir: &Arc<Inode>, name: &str) -> Result<(), isize> {
         RECLAIMS.fetch_add(1, Ordering::Relaxed);
     }
     drop(entries);
-    sync();
-    Ok(())
+    try_sync()
 }
 pub fn statfs(file_fds: usize) -> Result<mini_abi::FsInfo, isize> {
     let root = ROOT.lock().as_ref().ok_or(mini_abi::ENOENT)?.clone();
     prune();
     let entries = REGISTRY.lock();
-    let physical = root.space_info();
+    let physical = root.try_space_info().map_err(errno)?;
     let mut unlinked = 0;
     let mut descriptions = 0;
     for weak in entries.iter().flatten() {
         if let Some(file) = weak.upgrade() {
             descriptions += Arc::strong_count(&file) - 1;
             unlinked += usize::from(file.unlinked.load(Ordering::Relaxed));
+        }
+    }
+    let mut visible_files = 0;
+    for name in root.try_ls().map_err(errno)? {
+        let inode = root.try_find(&name).map_err(errno)?.ok_or(mini_abi::EIO)?;
+        if !inode.try_is_dir().map_err(errno)? {
+            visible_files += 1;
         }
     }
     Ok(mini_abi::FsInfo {
@@ -501,11 +566,7 @@ pub fn statfs(file_fds: usize) -> Result<mini_abi::FsInfo, isize> {
         free_data_blocks: physical.free_data_blocks as u64,
         inodes: physical.inodes as u64,
         free_inodes: physical.free_inodes as u64,
-        visible_files: root
-            .ls()
-            .iter()
-            .filter(|name| root.find(name).is_some_and(|inode| !inode.is_dir()))
-            .count() as u64,
+        visible_files,
         logical_bytes: logical_usage(&root, &entries)? as u64,
         quota_bytes: TOTAL_LIMIT as u64,
         file_limit_bytes: FILE_LIMIT as u64,
@@ -544,8 +605,10 @@ pub fn open_at(cwd: &Arc<Inode>, path: &str, flags: usize) -> Result<OpenFile, i
         Err(mini_abi::ENOENT) => None,
         Err(error) => return Err(error),
     };
-    if existing.as_ref().is_some_and(|inode| inode.is_dir()) {
-        return Err(mini_abi::EISDIR);
+    if let Some(inode) = &existing {
+        if inode.try_is_dir().map_err(errno)? {
+            return Err(mini_abi::EISDIR);
+        }
     }
     if existing.is_none() && path.ends_with('/') {
         return Err(mini_abi::ENOENT);
@@ -561,6 +624,12 @@ pub fn open_at(cwd: &Arc<Inode>, path: &str, flags: usize) -> Result<OpenFile, i
         || flags & (TRUNCATE | APPEND) != 0 && !writable
     {
         return Err(mini_abi::EINVAL);
+    }
+    match &existing {
+        None if flags & CREATE == 0 => return Err(mini_abi::ENOENT),
+        None => require_writable(&dir)?,
+        Some(_) if writable => require_writable(&dir)?,
+        Some(_) => {}
     }
     let root = ROOT.lock().as_ref().ok_or(mini_abi::ENOENT)?.clone();
     prune();
@@ -582,13 +651,12 @@ pub fn open_at(cwd: &Arc<Inode>, path: &str, flags: usize) -> Result<OpenFile, i
             .ok_or(mini_abi::ENFILE)?;
         let inode = match existing {
             Some(inode) => inode,
-            None if flags & CREATE != 0 => {
+            None => {
                 if tree_usage(&root)?.0 >= ENTRY_LIMIT {
                     return Err(mini_abi::ENOSPC);
                 }
                 dir.create_checked(name).map_err(errno)?
             }
-            None => return Err(mini_abi::ENOENT),
         };
         let object = Arc::new(FileObject {
             inode,
@@ -630,7 +698,11 @@ impl OpenFile {
         self.offset
             .checked_add(bytes.len())
             .ok_or(mini_abi::EINVAL)?;
-        let size = self.object.inode.read_at(self.offset, bytes);
+        let size = self
+            .object
+            .inode
+            .try_read_at(self.offset, bytes)
+            .map_err(errno)?;
         deliver(&bytes[..size])?;
         self.offset += size;
         Ok(size)
@@ -640,7 +712,7 @@ impl OpenFile {
             return Err(mini_abi::EBADF);
         }
         let start = if self.append {
-            self.object.inode.size()
+            self.object.inode.try_size().map_err(errno)?
         } else {
             self.offset
         };
@@ -651,7 +723,7 @@ impl OpenFile {
         if bytes.is_empty() {
             return Ok(0);
         }
-        let old_size = self.object.inode.size();
+        let old_size = self.object.inode.try_size().map_err(errno)?;
         if end > old_size {
             let root = ROOT.lock().as_ref().ok_or(mini_abi::ENOENT)?.clone();
             let entries = REGISTRY.lock();
@@ -697,6 +769,256 @@ mod tests {
         fn write_block(&self, id: usize, bytes: &[u8]) {
             self.0.lock()[id * BLOCK_SZ..(id + 1) * BLOCK_SZ].copy_from_slice(bytes);
         }
+    }
+
+    struct ReadFault {
+        disk: Arc<dyn BlockDevice>,
+        after: Mutex<Option<usize>>,
+    }
+    impl BlockDevice for ReadFault {
+        fn read_block(&self, id: usize, bytes: &mut [u8]) {
+            self.disk.read_block(id, bytes);
+        }
+        fn try_read_block(&self, id: usize, bytes: &mut [u8]) -> Result<(), FsError> {
+            let mut after = self.after.lock();
+            if let Some(left) = *after {
+                *after = left.checked_sub(1);
+                if left == 0 {
+                    bytes.fill(0xe5);
+                    return Err(FsError::Io);
+                }
+            }
+            self.read_block(id, bytes);
+            Ok(())
+        }
+        fn write_block(&self, id: usize, bytes: &[u8]) {
+            self.disk.write_block(id, bytes);
+        }
+    }
+
+    #[test]
+    fn failed_mount_keeps_the_previous_root_and_can_retry() {
+        let _serial = TEST_LOCK.lock();
+        let disk: Arc<dyn BlockDevice> =
+            Arc::new(MemoryDisk(Mutex::new(vec![0; BLOCKS * BLOCK_SZ])));
+        let fs = EasyFileSystem::create(disk.clone(), BLOCKS as u32, 1);
+        EasyFileSystem::root_inode(&fs)
+            .create_checked("visible")
+            .unwrap();
+        sync();
+        assert!(mount(disk.clone()));
+        // A cold non-empty root must read the superblock, root inode and directory.
+        for after in 0..3 {
+            let previous = root();
+            let fault = Arc::new(ReadFault {
+                disk: disk.clone(),
+                after: Mutex::new(Some(after)),
+            });
+            assert_eq!(
+                try_mount(fault.clone()),
+                Err(mini_abi::EIO),
+                "after={after}"
+            );
+            assert_eq!(*fault.after.lock(), None);
+            assert!(Arc::ptr_eq(&root(), &previous));
+            assert!(mount(fault));
+            assert!(open("visible", 0).is_ok());
+        }
+    }
+
+    #[test]
+    fn failed_sector_never_reaches_copyout_or_advances_the_cursor() {
+        let _serial = TEST_LOCK.lock();
+        let disk: Arc<dyn BlockDevice> =
+            Arc::new(MemoryDisk(Mutex::new(vec![0; BLOCKS * BLOCK_SZ])));
+        let fs = EasyFileSystem::create(disk.clone(), BLOCKS as u32, 1);
+        let inode = EasyFileSystem::root_inode(&fs)
+            .create_checked("data")
+            .unwrap();
+        let mut data = vec![0; 158 * BLOCK_SZ];
+        for (i, block) in data.chunks_mut(BLOCK_SZ).enumerate() {
+            block.fill(i as u8);
+        }
+        inode.try_write_at(0, &data).unwrap();
+        sync();
+        // New device identities give each attempt a cold data/index cache.
+        // Exercise each level plus failure after copying the first sector.
+        for (first, levels) in [(0, 0), (28, 1), (156, 2)] {
+            for after in 0..=levels + 1 {
+                let fault = Arc::new(ReadFault {
+                    disk: disk.clone(),
+                    after: Mutex::new(None),
+                });
+                assert!(mount(fault.clone()));
+                let mut file = open("data", 0).unwrap();
+                let offset = first * BLOCK_SZ;
+                file.offset = offset;
+                let mut scratch = [0; BLOCK_SZ + 1];
+                *fault.after.lock() = Some(after);
+                let mut delivered = false;
+                let result = file.read_with(&mut scratch, |_| {
+                    delivered = true;
+                    Ok(())
+                });
+                assert_eq!(result, Err(mini_abi::EIO), "first={first} after={after}");
+                assert_eq!(*fault.after.lock(), None);
+                assert!(!delivered);
+                assert_eq!(file.offset, offset);
+                assert_eq!(file.read(&mut scratch), Ok(scratch.len()));
+                assert_eq!(scratch, data[offset..offset + scratch.len()]);
+                assert_eq!(file.offset, offset + scratch.len());
+            }
+        }
+    }
+
+    struct WriteFault {
+        disk: Arc<dyn BlockDevice>,
+        failed: AtomicBool,
+    }
+    impl BlockDevice for WriteFault {
+        fn read_block(&self, id: usize, bytes: &mut [u8]) {
+            self.disk.read_block(id, bytes);
+        }
+        fn write_block(&self, id: usize, bytes: &[u8]) {
+            self.disk.write_block(id, bytes);
+        }
+        fn try_write_block(&self, id: usize, bytes: &[u8]) -> Result<(), FsError> {
+            if self.failed.load(Ordering::Relaxed) {
+                return Err(FsError::Io);
+            }
+            self.write_block(id, bytes);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn writeback_error_preserves_cursor_and_detached_inode_ownership() {
+        let _serial = TEST_LOCK.lock();
+        let disk: Arc<dyn BlockDevice> =
+            Arc::new(MemoryDisk(Mutex::new(vec![0; BLOCKS * BLOCK_SZ])));
+        EasyFileSystem::create(disk.clone(), BLOCKS as u32, 1);
+        let fault = Arc::new(WriteFault {
+            disk: disk.clone(),
+            failed: AtomicBool::new(false),
+        });
+        assert!(mount(fault.clone()));
+        // Warm the reusable root directory entry before comparing space.
+        drop(open("warm", 1 | CREATE).unwrap());
+        unlink("warm").unwrap();
+        let baseline = statfs(0).unwrap();
+        let mut file = open("data", 2 | CREATE).unwrap();
+        assert_eq!(file.write(b"abc"), Ok(3));
+        fault.failed.store(true, Ordering::Relaxed);
+        assert_eq!(file.write(b"d"), Err(mini_abi::EIO));
+        assert_eq!(file.offset, 3);
+        assert_eq!(try_sync(), Err(mini_abi::EIO));
+        fault.failed.store(false, Ordering::Relaxed);
+        try_sync().unwrap();
+        drop(file);
+        assert!(mount(Arc::new(ReadOnlyDisk(disk.clone()))));
+        let mut data = [0; 4];
+        assert_eq!(open("data", 0).unwrap().read(&mut data), Ok(4));
+        assert_eq!(data, *b"abcd");
+
+        assert!(mount(fault.clone()));
+        let file = open("data", 0).unwrap();
+        fault.failed.store(true, Ordering::Relaxed);
+        assert_eq!(unlink("data"), Err(mini_abi::EIO));
+        assert!(file.object.unlinked.load(Ordering::Relaxed));
+        assert_eq!(check_close(), Ok(()));
+        drop(file);
+        fault.failed.store(false, Ordering::Relaxed);
+        assert_eq!(check_close(), Err(mini_abi::EIO));
+        assert_eq!(check_close(), Ok(()));
+        try_sync().unwrap();
+        assert!(mount(disk));
+        assert!(matches!(open("data", 0), Err(mini_abi::ENOENT)));
+        assert_eq!(statfs(0).unwrap(), baseline);
+    }
+
+    #[test]
+    fn interrupted_clear_aborts_only_the_affected_mount() {
+        let _serial = TEST_LOCK.lock();
+        let disk: Arc<dyn BlockDevice> =
+            Arc::new(MemoryDisk(Mutex::new(vec![0; BLOCKS * BLOCK_SZ])));
+        EasyFileSystem::create(disk.clone(), BLOCKS as u32, 1);
+        let fault = Arc::new(WriteFault {
+            disk: disk.clone(),
+            failed: AtomicBool::new(false),
+        });
+        assert!(mount(fault.clone()));
+        let mut file = open("large", CREATE | 2).unwrap();
+        let data = [73; 40 * BLOCK_SZ];
+        file.write(&data).unwrap();
+        let mounted = root();
+        fault.failed.store(true, Ordering::Relaxed);
+        assert!(matches!(open("large", TRUNCATE | 1), Err(mini_abi::EIO)));
+        fault.failed.store(false, Ordering::Relaxed);
+        assert!(mounted.aborted());
+        assert_eq!(try_sync(), Err(mini_abi::EIO));
+        assert!(matches!(open("large", 0), Err(mini_abi::EIO)));
+        assert_eq!(file.write(b"x"), Err(mini_abi::EIO));
+        assert_eq!(file.read(&mut [0; 1]), Err(mini_abi::EIO));
+        assert_eq!(statfs(1), Err(mini_abi::EIO));
+        drop(file);
+        // This fixture failed the *first* device write. A fresh mount sees
+        // the pre-test bytes. Later failures need not preserve the disk.
+        assert!(mount(disk));
+        let mut bytes = [0; 40 * BLOCK_SZ];
+        open("large", 0).unwrap().read(&mut bytes).unwrap();
+        assert_eq!(bytes, data);
+        assert!(mounted.aborted());
+        assert!(!root().aborted());
+    }
+
+    struct ReadOnlyDisk(Arc<dyn BlockDevice>);
+    impl BlockDevice for ReadOnlyDisk {
+        fn read_only(&self) -> bool {
+            true
+        }
+        fn read_block(&self, id: usize, bytes: &mut [u8]) {
+            self.0.read_block(id, bytes)
+        }
+        fn write_block(&self, _: usize, _: &[u8]) {
+            panic!("read-only operation reached device write");
+        }
+    }
+
+    #[test]
+    fn read_only_mount_rejects_mutations_before_cache_or_handle_changes() {
+        let _serial = TEST_LOCK.lock();
+        let disk: Arc<dyn BlockDevice> =
+            Arc::new(MemoryDisk(Mutex::new(vec![0; 32 * 1024 * 1024])));
+        let fs = EasyFileSystem::create(disk.clone(), BLOCKS as u32, 1);
+        let seed = EasyFileSystem::root_inode(&fs);
+        seed.mkdir_checked("empty").unwrap();
+        seed.create_checked("note")
+            .unwrap()
+            .try_write_at(0, b"abc")
+            .unwrap();
+        sync();
+        assert!(mount(Arc::new(ReadOnlyDisk(disk.clone()))));
+        let cwd = root();
+        let before = statfs(0).unwrap();
+        let mut file = open("note", CREATE).unwrap();
+        for flags in [1, 2, 1 | TRUNCATE, 2 | APPEND, 1 | CREATE | TRUNCATE] {
+            assert!(matches!(open("note", flags), Err(-30)), "flags={flags}");
+        }
+        assert!(matches!(open("new", CREATE), Err(-30)));
+        assert!(matches!(open("new", 1), Err(mini_abi::ENOENT)));
+        assert!(matches!(open("note", TRUNCATE), Err(mini_abi::EINVAL)));
+        assert_eq!(mkdir_at(&cwd, "empty/new"), Err(-30));
+        assert_eq!(rmdir_at(&cwd, "empty", |_| false), Err(-30));
+        assert_eq!(unlink_at(&cwd, "note"), Err(-30));
+        assert_eq!(file.write(b"x"), Err(mini_abi::EBADF));
+        let mut data = [0; 3];
+        assert_eq!(file.read(&mut data), Ok(3));
+        assert_eq!(data, *b"abc");
+        drop(file);
+        sync();
+        assert_eq!(statfs(0).unwrap(), before);
+        assert!(mount(disk));
+        assert_eq!(open("note", 1 | APPEND).unwrap().write(b"d"), Ok(1));
     }
 
     #[test]

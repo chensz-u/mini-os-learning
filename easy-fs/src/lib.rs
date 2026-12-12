@@ -40,8 +40,8 @@ pub mod allocation_failure {
 /// Use a block size of 512 bytes
 pub const BLOCK_SZ: usize = 512;
 use bitmap::Bitmap;
-pub use block_cache::block_cache_sync_all;
-use block_cache::get_block_cache;
+pub use block_cache::{block_cache_sync_all, try_block_cache_sync_all};
+use block_cache::{get_block_cache, try_get_block_cache};
 pub use block_dev::BlockDevice;
 pub use efs::EasyFileSystem;
 use layout::*;
@@ -49,6 +49,10 @@ pub use vfs::Inode;
 /// Recoverable filesystem operation failure.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FsError {
+    /// The storage device could not complete a block request.
+    Io,
+    /// The backing device does not allow mutations.
+    ReadOnly,
     /// The valid disk allocation range is exhausted.
     NoSpace,
     /// Preparation storage could not be reserved.
