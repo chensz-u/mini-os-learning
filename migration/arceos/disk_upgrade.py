@@ -9,6 +9,8 @@ import sys
 import tempfile
 
 from disk_shell import APPS, ROOT, build, digest, disk_directory, qemu, update_apps
+from journal_shell import copy_volume
+from journal_acceptance import require_replay
 from shell_session import session
 from upgrade_acceptance import current, historical
 
@@ -92,6 +94,11 @@ def main():
             raise ValueError('failed transaction changed the historical disk')
         collision.unlink()
 
+        # Convert a separate copy of the historical disk. Both paths must
+        # keep the student's data and accept the new user programs.
+        volume = directory / 'journal.img'
+        record['conversion'] = copy_volume(packer, image, volume)
+        record['journal_transaction'] = update_apps(target, volume, journal=True)
         record['transaction'] = update_apps(target, image)
         record['catalog'] = {name: digest(target / 'apps/riscv64gc-unknown-none-elf/release' / name) for name in APPS}
         if record['catalog']['shell'] == record['old_shell_sha256']:
@@ -109,6 +116,20 @@ def main():
         if record['boots'][-1]['before'] != record['boots'][-1]['after']:
             raise ValueError('read-only restart changed the updated tree')
         record['offline'] = subprocess.check_output([packer, image, '--check'], text=True).strip()
+        journal = qemu(binary, volume, journal=True)
+        commands = [*FILES, 'sum 19 23 | upper | wc', 'mkdir keep', 'sum 1 2 > keep/value', 'cat keep/value', 'shutdown']
+        text = boot('journal', journal, volume, commands)
+        require_replay(text, 0)
+        current(text, commands, outputs, FILES)
+        record['journal_tree_transaction'] = update_apps(target, volume, journal=True)
+        commands = [*FILES, 'cat keep/value', 'shutdown']
+        text = boot('journal-restart', qemu(binary, volume, journal=True, read_only=True), volume, commands)
+        require_replay(text, 0)
+        current(text, commands, outputs, FILES)
+        if record['boots'][-1]['before'] != record['boots'][-1]['after']:
+            raise ValueError('read-only restart changed the updated journal volume')
+        record['journal_offline'] = subprocess.check_output([packer, volume, '--check'], text=True).strip()
+        volume.unlink()
         image.unlink()
         directory.rmdir()
         record['status'] = 'passed'

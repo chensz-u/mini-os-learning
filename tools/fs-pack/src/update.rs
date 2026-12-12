@@ -1,10 +1,10 @@
 //! Offline image transaction: all mutations target a sibling copy.
-use super::{load_apps, valid_name, Image, BLOCKS, ENTRY_LIMIT, FILE_LIMIT, TOTAL_LIMIT};
-use easy_fs::{block_cache_sync_all, BlockDevice, EasyFileSystem, Inode, BLOCK_SZ};
+use super::{load_apps, valid_name, Image, ENTRY_LIMIT, FILE_LIMIT, TOTAL_LIMIT};
+use easy_fs::{block_cache_sync_all, BlockDevice, EasyFileSystem, Inode};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -93,23 +93,12 @@ pub fn run(image_path: &Path, app_dir: &Path) -> Result<(), String> {
         return Err("update needs at least one app".into());
     }
     let metadata = fs::symlink_metadata(image_path).map_err(|e| e.to_string())?;
-    if !metadata.file_type().is_file() || metadata.len() != BLOCKS as u64 * BLOCK_SZ as u64 {
+    if !metadata.file_type().is_file() || !super::check::supported_size(metadata.len()) {
         return Err(
-            "update requires an existing regular 32 MiB image, not a device or symlink".into(),
+            "update requires an existing regular 32 MiB raw or 34 MiB journal image, not a device or symlink".into(),
         );
     }
     let mut source = File::open(image_path).map_err(|e| e.to_string())?;
-    let mut header = [0; 24];
-    source.read_exact(&mut header).map_err(|e| e.to_string())?;
-    let expected = [0x3b80_0001u32, BLOCKS, 1, 1024, 16, 64494];
-    if !expected
-        .iter()
-        .enumerate()
-        .all(|(i, word)| u32::from_le_bytes(header[i * 4..i * 4 + 4].try_into().unwrap()) == *word)
-    {
-        return Err("update: unsupported or damaged image layout".into());
-    }
-    source.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
     let mut name = OsString::from(".");
     name.push(
         image_path
@@ -130,8 +119,11 @@ pub fn run(image_path: &Path, app_dir: &Path) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     // Validate bytes before easy-fs forms typed references to persisted inodes.
     // Scan the exact private copy subsequently updated, not a second path read.
-    super::check::file(&mut copy)?;
-    let image = Arc::new(Image(Mutex::new(copy)));
+    let layout = super::check::file(&mut copy)?;
+    let image = Arc::new(Image {
+        file: Mutex::new(copy),
+        home_offset: layout.home_offset,
+    });
     let device: Arc<dyn BlockDevice> = image.clone();
     let filesystem = EasyFileSystem::open(device);
     let root = EasyFileSystem::root_inode(&filesystem);
@@ -181,8 +173,9 @@ pub fn run(image_path: &Path, app_dir: &Path) -> Result<(), String> {
     }
     block_cache_sync_all();
     {
-        let mut backing = image.0.lock().unwrap();
+        let mut backing = image.file.lock().unwrap();
         backing.flush().map_err(|e| e.to_string())?;
+        super::check::file(&mut backing)?;
         backing.sync_all().map_err(|e| e.to_string())?;
     }
     // The wrapper holds a POSIX image lock; the CLI is an offline operation.

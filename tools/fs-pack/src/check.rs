@@ -197,13 +197,42 @@ fn validate(bytes: &[u8]) -> Result<(usize, usize), String> {
     Ok((inodes.len(), scan.owners.len()))
 }
 
-// The updater calls this only on raw images. Never let it mistake a
-// journal prefix for the start of easy-fs.
-pub fn file(file: &mut File) -> Result<(usize, usize), String> {
-    if file.metadata().map_err(|e| e.to_string())?.len() != BLOCKS as u64 * BLOCK as u64 {
-        return Err("check: image must be exactly 32 MiB".into());
+pub struct CheckedVolume {
+    pub home_offset: u64,
+    inodes: usize,
+    blocks: usize,
+}
+
+pub fn supported_size(len: u64) -> bool {
+    len == (VOLUME_BLOCKS * BLOCK) as u64 || len == BLOCKS as u64 * BLOCK as u64
+}
+
+/// Both the offline checker and the updater must agree on the exact home
+/// position. A pending transaction belongs to guest recovery, never the packer.
+pub fn file(input: &mut File) -> Result<CheckedVolume, String> {
+    let len = input.metadata().map_err(|e| e.to_string())?.len();
+    if !supported_size(len) {
+        return Err("check: expected a 32 MiB raw or 34 MiB journal image".into());
     }
-    validate(&snapshot(file, 0)?)
+    let home_offset = if len == (VOLUME_BLOCKS * BLOCK) as u64 {
+        input.rewind().map_err(|e| e.to_string())?;
+        let mut prefix = [0; 2 * BLOCK];
+        input.read_exact(&mut prefix).map_err(|e| e.to_string())?;
+        if prefix[..BLOCK] != empty_control() || prefix[BLOCK..] != [0; BLOCK] {
+            return Err(
+                "check: journal needs recovery or has an invalid header; image unchanged".into(),
+            );
+        }
+        (HOME * BLOCK) as u64
+    } else {
+        0
+    };
+    let (inodes, blocks) = validate(&snapshot(input, home_offset)?)?;
+    Ok(CheckedVolume {
+        home_offset,
+        inodes,
+        blocks,
+    })
 }
 
 fn snapshot(file: &mut File, offset: u64) -> Result<Vec<u8>, String> {
@@ -256,20 +285,7 @@ pub fn journal_copy(source: &Path, destination: &Path) -> Result<(), String> {
 
 pub fn run(path: &Path) -> Result<(), String> {
     let mut input = regular(path)?;
-    let (inodes, blocks) = if input.metadata().map_err(|e| e.to_string())?.len()
-        == (VOLUME_BLOCKS * BLOCK) as u64
-    {
-        let mut prefix = [0; 2 * BLOCK];
-        input.read_exact(&mut prefix).map_err(|e| e.to_string())?;
-        if prefix[..BLOCK] != empty_control() || prefix[BLOCK..] != [0; BLOCK] {
-            return Err(
-                "check: journal needs recovery or has an invalid header; image unchanged".into(),
-            );
-        }
-        validate(&snapshot(&mut input, (HOME * BLOCK) as u64)?)?
-    } else {
-        file(&mut input)?
-    };
+    let CheckedVolume { inodes, blocks, .. } = file(&mut input)?;
     println!("[fs-check] consistent: {inodes} allocated inodes, {blocks} owned data/index blocks; read-only");
     Ok(())
 }

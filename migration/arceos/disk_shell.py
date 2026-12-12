@@ -94,10 +94,10 @@ def ordinary_command(cmd, section, root, seeded):
             raise ValueError(f'{cmd}: wrong exception or child')
 
 
-def counters(serial, commands, seeded):
+def counters(serial, commands, seeded, programs=PROGRAMS):
     if serial.split('mini-os> ')[0].splitlines().count('MINIOS ARCEOS mounted easy-fs blocks=65536 size=512') != 1:
         raise ValueError('missing disk mount')
-    verify(serial, commands, PROGRAMS)
+    verify(serial, commands, programs)
     reports = []
     root = re.search(r'^MINIOS ARCEOS process launch case=shell pid=(\d+)$', serial, re.M)[1]
     if sum(line.startswith('MINIOS ARCEOS user trap ') for line in serial.splitlines()) != sum(cmd in ('fault', 'breakpoint') for cmd in commands):
@@ -146,8 +146,8 @@ def fresh_image(packer, target, image, apps, initial=None):
         return {p.name: dict(size=p.stat().st_size, sha256=digest(p)) for p in sorted(bundle.iterdir())}
 
 
-def update_apps(target, image):
-    validate_private_image(image)
+def update_apps(target, image, *, journal=False):
+    validate_private_image(image, journal=journal)
     with staged_apps(target, image.parent, APPS) as bundle:
         # Use the same offline transaction and QEMU-compatible lock as the legacy kernel.
         env = dict(os.environ, MINIOS_ARCEOS_TARGET=str(target / 'host'))
@@ -161,10 +161,11 @@ def update_apps(target, image):
         return completed.stdout.strip()
 
 
-def validate_private_image(image):
+def validate_private_image(image, *, journal=False):
     mode = image.lstat()
-    if not stat.S_ISREG(mode.st_mode) or mode.st_nlink != 1 or mode.st_size != 32 * 1024 * 1024:
-        raise ValueError('expected a private 32 MiB regular image')
+    mib = 34 if journal else 32
+    if not stat.S_ISREG(mode.st_mode) or mode.st_nlink != 1 or mode.st_size != mib * 1024 * 1024:
+        raise ValueError(f'expected a private {mib} MiB regular image')
 
 
 def build(feature, log_path):
@@ -186,11 +187,13 @@ def disk_directory(out):
     return disks
 
 
-def qemu(binary, image, *, read_only=False):
-    validate_private_image(image)
+def qemu(binary, image, *, read_only=False, journal=False):
+    validate_private_image(image, journal=journal)
     if digest(FIRMWARE) != FIRMWARE_SHA256:
         raise ValueError('OpenSBI digest mismatch')
     drive = f'if=none,file={image},format=raw,id=minios'
+    if journal:
+        drive += ',cache=writethrough'
     if read_only:
         drive += ',readonly=on'
     return ['qemu-system-riscv64', '-machine', 'virt', '-m', '128M', '-smp', '1',

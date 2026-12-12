@@ -12,20 +12,27 @@ const FILE_LIMIT: usize = 1024 * 1024;
 const TOTAL_LIMIT: usize = 24 * FILE_LIMIT;
 const ENTRY_LIMIT: usize = 64;
 
-struct Image(Mutex<File>);
+struct Image {
+    file: Mutex<File>,
+    home_offset: u64,
+}
 impl BlockDevice for Image {
     fn read_block(&self, block: usize, bytes: &mut [u8]) {
         assert!(block < BLOCKS as usize && bytes.len() == BLOCK_SZ);
-        let mut file = self.0.lock().unwrap();
-        file.seek(SeekFrom::Start((block * BLOCK_SZ) as u64))
-            .expect("image seek");
+        let mut file = self.file.lock().unwrap();
+        file.seek(SeekFrom::Start(
+            self.home_offset + (block * BLOCK_SZ) as u64,
+        ))
+        .expect("image seek");
         file.read_exact(bytes).expect("image read");
     }
     fn write_block(&self, block: usize, bytes: &[u8]) {
         assert!(block < BLOCKS as usize && bytes.len() == BLOCK_SZ);
-        let mut file = self.0.lock().unwrap();
-        file.seek(SeekFrom::Start((block * BLOCK_SZ) as u64))
-            .expect("image seek");
+        let mut file = self.file.lock().unwrap();
+        file.seek(SeekFrom::Start(
+            self.home_offset + (block * BLOCK_SZ) as u64,
+        ))
+        .expect("image seek");
         file.write_all(bytes).expect("image write");
     }
 }
@@ -165,7 +172,10 @@ fn run() -> Result<(), String> {
     let file = options.open(&image_path).map_err(|e| e.to_string())?;
     file.set_len(BLOCKS as u64 * BLOCK_SZ as u64)
         .map_err(|e| e.to_string())?;
-    let image = Arc::new(Image(Mutex::new(file)));
+    let image = Arc::new(Image {
+        file: Mutex::new(file),
+        home_offset: 0,
+    });
     let device: Arc<dyn BlockDevice> = image.clone();
     let filesystem = EasyFileSystem::create(device, BLOCKS, 1);
     let root = EasyFileSystem::root_inode(&filesystem);
@@ -183,7 +193,7 @@ fn run() -> Result<(), String> {
         }
     }
     block_cache_sync_all();
-    let mut backing = image.0.lock().unwrap();
+    let mut backing = image.file.lock().unwrap();
     backing.flush().map_err(|e| e.to_string())?;
     backing.sync_all().map_err(|e| e.to_string())?;
     println!(
