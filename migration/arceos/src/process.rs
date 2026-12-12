@@ -10,6 +10,7 @@ use std::{println, sync::Arc};
 
 mod fd;
 mod mapping;
+mod word;
 pub(crate) use crate::memory::memory_error;
 #[cfg(feature = "disk-shell")]
 mod filesystem;
@@ -464,6 +465,9 @@ pub fn syscall(pid: usize, frame: &TrapFrame, number: usize) -> isize {
         }
         #[cfg(feature = "disk-io-audit")]
         1101 if [frame.regs.a0, frame.regs.a1, frame.regs.a2] == [2, 0, 0] => crate::pipe::active(),
+        mini_abi::WAIT_WORD | mini_abi::WAKE_WORD if frame.regs.a2 != 0 => mini_abi::EINVAL,
+        mini_abi::WAIT_WORD => word::wait(pid, frame.regs.a0, frame.regs.a1).unwrap_or_else(|e| e),
+        mini_abi::WAKE_WORD => word::wake(pid, frame.regs.a0, frame.regs.a1).unwrap_or_else(|e| e),
         mini_abi::PIPE => fd::pipe(pid, frame.regs.a0),
         mini_abi::CLOSE => fd::close(pid, frame.regs.a0),
         mini_abi::DUP2 => fd::dup2(pid, frame.regs.a0, frame.regs.a1),

@@ -128,6 +128,19 @@ pub fn mmap(len: usize, prot: usize, flags: usize, fd: usize, offset: usize) -> 
     result
 }
 
+/// Sleep while registering an aligned shared anonymous word equal to expected.
+/// A mismatch returns EAGAIN. Losing the last peer returns EPIPE. Recheck
+/// the application condition after waking. A store alone is not a wake.
+pub fn wait_word(address: usize, expected: u32) -> isize {
+    syscall(WAIT_WORD, [address, expected as usize, 0])
+}
+
+/// Wake up to limit registered waiters on this word and return their count.
+/// Use a release store before waking and an acquire load before consuming data.
+pub fn wake_word(address: usize, limit: usize) -> isize {
+    syscall(WAKE_WORD, [address, limit, 0])
+}
+
 /// Write back shared file pages in this range and wait for storage sync.
 pub fn msync(address: usize, len: usize) -> isize {
     syscall(MSYNC, [address, len, MS_SYNC])

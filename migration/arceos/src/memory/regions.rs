@@ -128,6 +128,20 @@ impl UserMemory {
         self.regions.get(i).filter(|r| r.start <= va)
     }
 
+    pub(crate) fn shared_word(&self, address: usize) -> Result<SharedWord, isize> {
+        if address % 4 != 0 {
+            return Err(EINVAL);
+        }
+        let region = self.region(address).ok_or(mini_abi::EFAULT)?;
+        let Backing::SharedAnon(memory) = &region.backing else {
+            return Err(EINVAL);
+        };
+        Ok(SharedWord {
+            memory: memory.clone(),
+            offset: region.offset + (address - region.start),
+        })
+    }
+
     pub(crate) fn map_region(
         &mut self,
         length: usize,

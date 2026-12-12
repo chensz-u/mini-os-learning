@@ -40,10 +40,33 @@ REPLACE = """MINIOS ARCEOS process fork parent=17 child=26 mode=cow
 MINIOS ARCEOS exec rejected pid=26 error=-2
 USER ipc exec pid=26 rejected=-2 retained=K
 MINIOS ARCEOS exec committed pid=26 api=1008 old_root=0x801000 new_root=0x802000 argc=2 entry=0x10000 sp=0x7fffd0
+USER ipc exec detached=26 waiter=-32 ack=R
 USER ipc replaced pid=26 old=-14 fresh=0 wrote=N
 MINIOS ARCEOS process exit pid=26 status=56
 MINIOS ARCEOS process waited parent=17 child=26 status=56
 USER ipc exec joined child=26 observed=K
+"""
+
+
+WORDS = """USER ipc compare mismatch=-11
+USER ipc word invalid=6 missing=-14 alone=-32 early=0 cold=3
+MINIOS ARCEOS process fork parent=17 child=27 mode=cow
+MINIOS ARCEOS process fork parent=17 child=28 mode=cow
+USER ipc word blocked=27,28 neighbors=0 value=2147483655
+MINIOS ARCEOS process exit pid=28 status=61
+MINIOS ARCEOS process waited parent=17 child=28 status=61
+USER ipc word first=28 pending=27 count=1
+MINIOS ARCEOS process exit pid=27 status=61
+MINIOS ARCEOS process waited parent=17 child=27 status=61
+USER ipc word last=27 count=1 duplicate=0
+MINIOS ARCEOS process fork parent=17 child=29 mode=cow
+MINIOS ARCEOS process exit pid=29 status=62
+MINIOS ARCEOS process waited parent=17 child=29 status=62
+USER ipc word detached=29 unmapped=-32 replacement=0
+MINIOS ARCEOS process fork parent=17 child=53 mode=cow
+MINIOS ARCEOS process exit pid=53 status=63
+MINIOS ARCEOS process waited parent=17 child=53 status=63
+USER ipc word detached=53 exited=-32
 """
 
 
@@ -67,7 +90,7 @@ def relay():
     return '\n'.join(rows) + '\n'
 
 
-OK = BEGIN + EXCHANGE + REPLACE + relay() + END
+OK = BEGIN + EXCHANGE + REPLACE + WORDS + relay() + END
 
 
 class IpcEvidence(unittest.TestCase):
@@ -95,9 +118,18 @@ class IpcEvidence(unittest.TestCase):
             with self.subTest(old=old), self.assertRaises(ValueError):
                 verify_ipc(OK.replace(old, new, 1))
 
+    def test_word_peer_identity_and_wake_limit(self):
+        for old, new in [('neighbors=0', 'neighbors=1'), ('blocked=27,28', 'blocked=27,27'),
+                         ('pending=27', 'pending=28'), ('count=1', 'count=2'),
+                         ('mismatch=-11', 'mismatch=0'), ('unmapped=-32', 'unmapped=0'),
+                         ('replacement=0', 'replacement=1'), ('exited=-32', 'exited=0'),
+                         ('pid=28 status=61', 'pid=17 status=61')]:
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                verify_ipc(OK.replace(old, new, 1))
+
     def test_exec_and_grandchild_status(self):
         for old, new in [('new_root=0x802000', 'new_root=0x801000'), ('retained=K', 'retained=N'),
-                         ('observed=K', 'observed=N'), ('parent=30 child=31', 'parent=17 child=31'),
+                         ('observed=K', 'observed=N'), ('waiter=-32', 'waiter=0'), ('parent=30 child=31', 'parent=17 child=31'),
                          ('target=31', 'target=30'), ('round=0 child=30', 'round=1 child=32'),
                          ('byte=101', 'byte=102'), ('heap=8500', 'heap=8501'), ('cold=2', 'cold=1')]:
             with self.subTest(old=old), self.assertRaises(ValueError):

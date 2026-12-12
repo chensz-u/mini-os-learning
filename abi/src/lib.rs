@@ -172,6 +172,9 @@ pub const GETCWD: usize = 1014;
 pub const READDIRAT: usize = 1015;
 /// Like READ, but a nonempty request on a console input waits for a byte.
 pub const READ_WAIT: usize = 1016;
+/// ArceOS shared anonymous mappings. Compare and sleep, or wake up to a limit.
+pub const WAIT_WORD: usize = 1017;
+pub const WAKE_WORD: usize = 1018;
 pub const DIRECTORY_ABI_VERSION: usize = 1;
 pub const PATH_MAX: usize = 255;
 pub const NAME_MAX: usize = 27;

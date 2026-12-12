@@ -71,10 +71,31 @@ def verify_ipc(text, mode='cow'):
                     r'old_root=(0x[0-9a-f]+) new_root=(0x[0-9a-f]+) argc=2 entry=0x[0-9a-f]+ sp=0x[0-9a-f]+')
     if int(old, 16) == int(new, 16):
         raise ValueError('exec kept its old root')
+    take(f'USER ipc exec detached={replaced} waiter=-32 ack=R')
     take(f'USER ipc replaced pid={replaced} old=-14 fresh=0 wrote=N')
     take(f'MINIOS ARCEOS process exit pid={replaced} status=56')
     wait(replaced, 56)
     take(f'USER ipc exec joined child={replaced} observed=K')
+
+    take('USER ipc compare mismatch=-11')
+    take('USER ipc word invalid=6 missing=-14 alone=-32 early=0 cold=3')
+    readers = [fork(), fork()]
+    take(f'USER ipc word blocked={readers[0]},{readers[1]} neighbors=0 value=2147483655')
+    first, = take(r'MINIOS ARCEOS process exit pid=([1-9]\d*) status=61')
+    if first not in readers:
+        raise ValueError('word wake returned an unrelated process')
+    readers.remove(first)
+    last, = readers
+    wait(first, 61)
+    take(f'USER ipc word first={first} pending={last} count=1')
+    take(f'MINIOS ARCEOS process exit pid={last} status=61')
+    wait(last, 61)
+    take(f'USER ipc word last={last} count=1 duplicate=0')
+    for status, event in [(62, 'unmapped=-32 replacement=0'), (63, 'exited=-32')]:
+        peer = fork()
+        take(f'MINIOS ARCEOS process exit pid={peer} status={status}')
+        wait(peer, status)
+        take(f'USER ipc word detached={peer} {event}')
 
     stable = None
     for i in range(9):

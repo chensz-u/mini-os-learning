@@ -269,15 +269,28 @@ fn shared() {
 
 fn replace() {
     let base = map(1, SHARED);
+    let ack = channel();
+    let parent = getpid() as usize;
     let child = fork();
     if child == 0 {
+        assert_eq!(close(ack[1]), 0);
+        assert_eq!(dup2(ack[0], 0), 0);
+        assert_eq!(close(ack[0]), 0);
         store(base, b'K');
+        blocked(parent);
         assert_eq!(exec("missing-ipc-program"), ENOENT);
+        blocked(parent);
         assert_eq!(load(base), b'K');
         println!("USER ipc exec pid={} rejected=-2 retained=K", getpid());
         exit(execv(&["io-init", "replaced"]) as i32);
     }
     assert!(child > 0);
+    assert_eq!(close(ack[0]), 0);
+    // The new image cannot exit until it reads this acknowledgement.
+    // Returning here proves exec itself retired the last peer mapping.
+    assert_eq!(wait_word(base + 4, 0), EPIPE);
+    assert_eq!(write(ack[1], b"R"), 1);
+    assert_eq!(close(ack[1]), 0);
     wait(child as usize, 56);
     residency(base, [0]);
     assert_eq!(load(base), b'K');
@@ -333,6 +346,123 @@ fn relay(round: u8) {
     );
 }
 
+fn blocked(pid: usize) {
+    for _ in 0..4096 {
+        let (tasks, n) = tasks();
+        if tasks[..n]
+            .iter()
+            .any(|p| p.pid == pid && p.state == TASK_WAITING)
+        {
+            return;
+        }
+        yield_now();
+    }
+    panic!("word waiter {} did not block", pid)
+}
+
+unsafe fn word<'a>(base: usize) -> &'a core::sync::atomic::AtomicU32 {
+    // Only used for individual atomic accesses to aligned mapped words.
+    unsafe { core::sync::atomic::AtomicU32::from_ptr(base as *mut u32) }
+}
+
+fn word_contract() {
+    let start = map(3, SHARED);
+    let key = start + PAGE + 8;
+    let private = map(1, PRIVATE);
+    let mismatch = wait_word(key, 1);
+    println!("USER ipc compare mismatch={}", mismatch);
+    assert_eq!(mismatch, EAGAIN);
+    assert_eq!(wait_word(key, 0), EPIPE);
+    assert_eq!(wait_word(key + 2, 0), EINVAL);
+    assert_eq!(wait_word(private, 0), EINVAL);
+    assert_eq!(wake_word(private, 1), EINVAL);
+    assert_eq!(wake_word(key, 0), EINVAL);
+    assert_eq!(wake_word(key, 1), 0);
+    assert_eq!(syscall(WAIT_WORD, [key, 1usize << 32, 0]), EINVAL);
+    assert_eq!(syscall(WAKE_WORD, [key, 1, 1]), EINVAL);
+    residency(start, [0; 3]);
+    release(private, 1);
+    assert_eq!(wait_word(private, 0), EFAULT);
+    assert_eq!(wake_word(private, 1), EFAULT);
+    println!("USER ipc word invalid=6 missing=-14 alone=-32 early=0 cold=3");
+
+    let mut readers = [0; 2];
+    for pid in &mut readers {
+        let child = fork();
+        if child == 0 {
+            assert_eq!(unsafe { mprotect(start + PAGE, PAGE, PROT_READ) }, 0);
+            assert_eq!(wait_word(key, 0), 0);
+            residency(start, [0; 3]);
+            assert_eq!(
+                unsafe { word(key) }.load(core::sync::atomic::Ordering::Acquire),
+                0x80000007
+            );
+            assert_eq!(wait_word(key, 0), EAGAIN);
+            exit(61);
+        }
+        assert!(child > 0);
+        *pid = child as usize;
+        blocked(*pid);
+    }
+    assert_eq!(wake_word(key + 4, 2), 0);
+    assert_eq!(wake_word(key - PAGE, 2), 0);
+    unsafe { word(key) }.store(0x80000007, core::sync::atomic::Ordering::Release);
+    println!(
+        "USER ipc word blocked={},{} neighbors=0 value=2147483655",
+        readers[0], readers[1]
+    );
+    assert_eq!(wake_word(key, 1), 1);
+    let mut status = 0;
+    let first = waitpid(usize::MAX, &mut status) as usize;
+    assert!(readers.contains(&first));
+    assert_eq!(status, 61);
+    let last = readers[usize::from(first == readers[0])];
+    blocked(last);
+    println!("USER ipc word first={} pending={} count=1", first, last);
+    assert_eq!(wake_word(key, usize::MAX), 1);
+    assert_eq!(wake_word(key, 1), 0);
+    wait(last, 61);
+    assert_eq!(wait_word(key, 0x80000007), EPIPE);
+    release(start, 3);
+    println!("USER ipc word last={} count=1 duplicate=0", last);
+}
+
+fn word_detach() {
+    let start = map(3, SHARED);
+    let key = start + PAGE;
+    let child = fork();
+    if child == 0 {
+        assert_eq!(wait_word(key, 0), EPIPE);
+        assert_eq!(load(key), 0);
+        exit(62);
+    }
+    assert!(child > 0);
+    blocked(child as usize);
+    release(key, 1);
+    let replacement = map(1, SHARED);
+    assert_eq!(replacement, key);
+    assert_eq!(wake_word(replacement, 1), 0);
+    wait(child as usize, 62);
+    println!(
+        "USER ipc word detached={} unmapped=-32 replacement=0",
+        child
+    );
+    release(start, 3);
+
+    let key = map(1, SHARED);
+    let parent = getpid() as usize;
+    let child = fork();
+    if child == 0 {
+        blocked(parent);
+        exit(63);
+    }
+    assert!(child > 0);
+    assert_eq!(wait_word(key, 0), EPIPE);
+    wait(child as usize, 63);
+    release(key, 1);
+    println!("USER ipc word detached={} exited=-32", child);
+}
+
 fn memory() -> (usize, usize, usize, usize) {
     let mut info = MemoryInfo::default();
     assert_eq!(syscall(MEMINFO, [&mut info as *mut _ as usize, 0, 0]), 0);
@@ -349,6 +479,8 @@ fn memory() -> (usize, usize, usize, usize) {
 pub extern "C" fn main(argc: usize, argv: usize) -> i32 {
     if argc == 2 {
         assert_eq!(unsafe { arg(1, argc, argv) }, Some("replaced"));
+        receive(0, b'R');
+        println!("USER ipc exec detached={} waiter=-32 ack=R", getpid());
         let address = vmstat().heap_limit - PAGE;
         assert_eq!(syscall(WRITE, [1, address, 1]), EFAULT);
         let next = map(1, SHARED);
@@ -361,6 +493,8 @@ pub extern "C" fn main(argc: usize, argv: usize) -> i32 {
     retirement();
     shared();
     replace();
+    word_contract();
+    word_detach();
     relay(0);
     let base = memory();
     println!(

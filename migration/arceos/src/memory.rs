@@ -8,6 +8,7 @@ use memory_addr::{PhysAddr, VirtAddr};
 use std::{sync::Arc, vec::Vec};
 
 mod anonymous;
+pub(crate) use anonymous::SharedWord;
 mod demand;
 mod heap;
 #[cfg(feature = "allocation-audit")]
