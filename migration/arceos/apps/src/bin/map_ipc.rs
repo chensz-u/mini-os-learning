@@ -420,13 +420,24 @@ fn word_contract() {
         readers[0], readers[1]
     );
     assert_eq!(wake_word(key, 1), 1);
+    // Observe the actual scheduler state before waitpid can yield. A broadcast
+    // followed by a predicate retry temporarily makes both children runnable.
+    let (snapshot, n) = tasks();
+    let asleep = snapshot[..n]
+        .iter()
+        .filter(|p| readers.contains(&p.pid) && p.state == TASK_WAITING)
+        .count();
+    assert_eq!(asleep, 1);
     let mut status = 0;
     let first = waitpid(usize::MAX, &mut status) as usize;
     assert!(readers.contains(&first));
     assert_eq!(status, 61);
     let last = readers[usize::from(first == readers[0])];
     blocked(last);
-    println!("USER ipc word first={} pending={} count=1", first, last);
+    println!(
+        "USER ipc word first={} pending={} count=1 still-blocked={}",
+        first, last, asleep
+    );
     assert_eq!(wake_word(key, usize::MAX), 1);
     assert_eq!(wake_word(key, 1), 0);
     wait(last, 61);

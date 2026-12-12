@@ -13,7 +13,6 @@ struct Slot {
 
 pub(crate) struct AnonymousMemory {
     slots: SpinNoIrq<Vec<Slot>>,
-    queue: axtask::WaitQueue,
 }
 
 #[derive(Clone)]
@@ -41,10 +40,6 @@ impl SharedWord {
     pub(crate) fn has_peer(&self) -> bool {
         self.memory.slots.lock()[self.offset / PAGE].mappings > 1
     }
-
-    pub(crate) fn queue(&self) -> &axtask::WaitQueue {
-        &self.memory.queue
-    }
 }
 
 impl AnonymousMemory {
@@ -57,7 +52,6 @@ impl AnonymousMemory {
         });
         Arc::try_new(Self {
             slots: SpinNoIrq::new(slots),
-            queue: axtask::WaitQueue::new(),
         })
         .map_err(|_| ENOMEM)
     }
@@ -69,19 +63,12 @@ impl AnonymousMemory {
     }
 
     pub(super) fn release(&self, range: core::ops::Range<usize>) {
-        let mut detached = false;
         for slot in &mut self.slots.lock()[range] {
             debug_assert!(slot.mappings > 0);
             slot.mappings -= 1;
-            detached |= slot.mappings == 1;
             if slot.mappings == 0 {
                 slot.page = None;
             }
-        }
-        // A lone remaining process cannot receive a wake from any peer.
-        // Do not hold the slot lock across a notification.
-        if detached {
-            self.queue.notify_all(false);
         }
     }
 

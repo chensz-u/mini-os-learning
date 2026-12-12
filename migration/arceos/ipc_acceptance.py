@@ -87,7 +87,7 @@ def verify_ipc(text, mode='cow'):
     readers.remove(first)
     last, = readers
     wait(first, 61)
-    take(f'USER ipc word first={first} pending={last} count=1')
+    take(f'USER ipc word first={first} pending={last} count=1 still-blocked=1')
     take(f'MINIOS ARCEOS process exit pid={last} status=61')
     wait(last, 61)
     take(f'USER ipc word last={last} count=1 duplicate=0')

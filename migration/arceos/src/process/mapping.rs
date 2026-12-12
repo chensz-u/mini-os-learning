@@ -89,17 +89,18 @@ pub(super) fn dispatch(pid: usize, frame: &TrapFrame, number: usize) -> Result<i
         mini_abi::MPROTECT => p.space.protect(r.a0, r.a1, mapping_write(r.a2)?)?,
         mini_abi::MUNMAP => {
             #[cfg(not(feature = "disk-shell"))]
-            p.space.unmap(r.a0, r.a1)?;
+            let result = p.space.unmap(r.a0, r.a1);
             #[cfg(feature = "disk-shell")]
-            {
-                let result = crate::storage::release_mappings(|| {
-                    p.space.unmap(r.a0, r.a1)?;
-                    crate::storage::prune();
-                    Ok(())
-                });
-                rearm(&mut *table);
-                result?;
-            }
+            let result = crate::storage::release_mappings(|| {
+                p.space.unmap(r.a0, r.a1)?;
+                crate::storage::prune();
+                Ok(())
+            });
+            #[cfg(feature = "disk-shell")]
+            rearm(&mut *table);
+            // A final inode reclamation error can follow a committed unmap.
+            super::word::after_detach();
+            result?;
         }
         _ => return Err(mini_abi::EINVAL),
     }

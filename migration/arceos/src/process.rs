@@ -113,6 +113,7 @@ pub(crate) fn commit_image(
     *frame = prepared.frame;
     drop(table);
     fd::release(old);
+    word::after_detach();
     Ok((old_root.as_usize(), new_root.as_usize()))
 }
 
@@ -171,6 +172,7 @@ pub fn exited(pid: usize, status: i32) {
     mapping::rearm(&mut *table);
     drop(table);
     fd::release(released);
+    word::after_detach();
     collect_orphans();
     EVENTS.notify_all(false);
 }

@@ -11,6 +11,29 @@ use mini_abi::{EAGAIN, EINVAL, EPIPE};
 static PENDING: SpinNoIrq<[Option<SharedWord>; CAPACITY]> =
     SpinNoIrq::new([const { None }; CAPACITY]);
 
+// A per-slot queue lets a wake leave every unselected task asleep. The
+// process cannot be reaped or move to another slot while inside wait_io.
+static QUEUES: [axtask::WaitQueue; CAPACITY] = [const { axtask::WaitQueue::new() }; CAPACITY];
+
+fn notify(selected: [bool; CAPACITY]) {
+    // Never hold PENDING across notify: wait_until locks the queue first.
+    for (queue, ready) in QUEUES.iter().zip(selected) {
+        if ready {
+            queue.notify_one(false);
+        }
+    }
+}
+
+/// Only committed munmap, exec and exit can remove another process's last
+/// access to a word. Leave its key installed so the waiter returns EPIPE.
+pub(super) fn after_detach() {
+    let selected = PENDING
+        .lock()
+        .each_ref()
+        .map(|entry| entry.as_ref().is_some_and(|word| !word.has_peer()));
+    notify(selected);
+}
+
 pub(super) fn wait(pid: usize, address: usize, expected: usize) -> Result<isize, isize> {
     let expected = u32::try_from(expected).map_err(|_| EINVAL)?;
     let (slot, word) = {
@@ -33,7 +56,7 @@ pub(super) fn wait(pid: usize, address: usize, expected: usize) -> Result<isize,
         (slot, word)
     };
 
-    wait_io(pid, word.queue(), || {
+    wait_io(pid, &QUEUES[slot], || {
         PENDING.lock()[slot].is_none() || !word.has_peer()
     });
     // An explicit wake wins even if its sender detached immediately after.
@@ -47,20 +70,22 @@ pub(super) fn wake(pid: usize, address: usize, limit: usize) -> Result<isize, is
     if limit == 0 {
         return Err(EINVAL);
     }
+    // A waiter may still be between registration and queue entry. Keep the
+    // slot from being reused for a later wait before its notification.
+    let _guard = kernel_guard::NoPreemptIrqSave::new();
     let word = with_memory(pid, |space| space.shared_word(address))?;
     let mut count = 0;
-    for entry in PENDING.lock().iter_mut() {
+    let mut selected = [false; CAPACITY];
+    for (slot, entry) in PENDING.lock().iter_mut().enumerate() {
         if entry.as_ref().is_some_and(|key| key.matches(&word)) {
             *entry = None;
+            selected[slot] = true;
             count += 1;
             if count == limit {
                 break;
             }
         }
     }
-    // Other offsets and unselected waiters recheck their own registration.
-    if count != 0 {
-        word.queue().notify_all(false);
-    }
+    notify(selected);
     Ok(count as isize)
 }
