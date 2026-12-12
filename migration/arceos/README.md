@@ -33,7 +33,7 @@ setup 将 nightly-2025-05-20、构建工具及缓存安装到 `$HOME/.cache/mini
 
 检查入口先构建，再启动真实 QEMU；30秒超时算失败。`build/arceos` 保留构建日志、ELF/bin、串口原文及带哈希的结果。首阶段不连接任何磁盘，也不启用网络。
 
-完整验收先运行 `make arceos-host-test`，再运行 `make arceos-test`。后者通过 [verify.sh](verify.sh) 依次执行普通 COW、COW 分配审计、eager 分配审计、内置 Shell、普通盘、日志盘、旧盘升级、I/O（fd、管道、私有映射、串口）和单独的 eager 映射检查。每组保留日志、结果及本组最后一份内核文件，见 `build/arceos-ci/run-*/`。升级组还要求检出包含 v0.4.1 的完整历史，并安装[原内核工具链](../../docs/environment.md)。
+完整验收先运行 `make arceos-host-test`，再运行 `make arceos-test`。后者通过 [verify.sh](verify.sh) 依次执行普通 COW、COW 分配审计、eager 分配审计、内置 Shell、普通盘、日志盘、旧盘升级、I/O（fd、管道、私有映射、串口）、eager 私有映射以及两种 fork 模式的共享文件写回。每组保留日志、结果及本组最后一份内核文件，见 `build/arceos-ci/run-*/`。升级组还要求检出包含 v0.4.1 的完整历史，并安装[原内核工具链](../../docs/environment.md)。
 
 ## 已接入的范围
 
@@ -60,16 +60,18 @@ exec/execv 已接入独立新空间准备与一次提交，保留 PID、父子�
 
 ArceOS 的 `axstd::process::exit` 关闭整机，不可用作用户进程 exit。本入口使用 `axtask::exit` 结束非初始用户任务，使用任务持有的 UspaceContext 进入用户态；不在内核栈 trap 保存区放置该初始现场，不启用第二套页分配器或调度器。
 
-## 私有映射
+## 私有映射与共享写回
 
-用 `vmstat map` 查看匿名页的驻留和丢弃。带盘时可给它传一个非空文件，或用 `cat --map FILE | wc` 按 16 KiB 窗口读取文件。已有镜像需要更新应用才能使用这些选项。[运行示例与限制](../../docs/design/mmap.md)
+用 `vmstat map` 查看匿名页的驻留和丢弃。带盘时可给它传一个非空文件，或用 `cat --map FILE | wc` 按 16 KiB 窗口读取文件。`writefile --map FILE OFFSET TEXT` 从十进制字节偏移开始覆盖已有文件。它会调用 `msync`，越过文件末尾则直接报错。已有镜像需要更新应用才能使用这些选项。[运行示例与限制](../../docs/design/mmap.md)
 
 ```sh
 python3 migration/arceos/io_audit.py --case mmap
 python3 migration/arceos/io_audit.py --case mmap --eager-fork
+python3 migration/arceos/shared_audit.py
+python3 migration/arceos/shared_audit.py --eager-fork
 ```
 
-这两条命令使用临时镜像，在 QEMU 上分别验证 COW 和完整复制。分配失败路径随 `check.py --allocation-audit` 运行。
+前两条命令验证私有映射，后两条验证共享映射。每组都对照 COW 和完整复制。共享测试先注入一次写回错误，再重启同一张临时盘检查内容、文件长度和末页填充。分配失败路径随 `check.py --allocation-audit` 运行。
 
 ## 日志盘与恢复实验
 
