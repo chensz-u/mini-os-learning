@@ -33,7 +33,7 @@ setup 将 nightly-2025-05-20、构建工具及缓存安装到 `$HOME/.cache/mini
 
 检查入口先构建，再启动真实 QEMU；30秒超时算失败。`build/arceos` 保留构建日志、ELF/bin、串口原文及带哈希的结果。首阶段不连接任何磁盘，也不启用网络。
 
-完整验收先运行 `make arceos-host-test`，再运行 `make arceos-test`。后者通过 [verify.sh](verify.sh) 依次执行普通 COW、COW 分配审计、eager 分配审计、内置 Shell、普通盘、日志盘、旧盘升级、I/O（fd、管道、私有映射、串口）、eager 私有映射、两种 fork 模式的共享文件写回和 COW 下的跨进程文件同步。每组保留日志、结果及本组最后一份内核文件，见 `build/arceos-ci/run-*/`。升级组还要求检出包含 v0.4.1 的完整历史，并安装[原内核工具链](../../docs/environment.md)。
+完整验收先运行 `make arceos-host-test`，再运行 `make arceos-test`。后者通过 [verify.sh](verify.sh) 分 13 组执行普通 COW、COW 分配审计、eager 分配审计、内置 Shell、普通盘、日志盘、旧盘升级、I/O（fd、管道、私有映射、匿名共享、串口）、eager 私有映射、eager 匿名共享、两种 fork 模式的共享文件写回和 COW 下的跨进程文件同步。每组保留日志、结果及本组最后一份内核文件，见 `build/arceos-ci/run-*/`。升级组还要求检出包含 v0.4.1 的完整历史，并安装[原内核工具链](../../docs/environment.md)。
 
 ## 已接入的范围
 
@@ -59,6 +59,17 @@ exec/execv 已接入独立新空间准备与一次提交，保留 PID、父子�
 按需堆已接入 BRK、按页物化和缩堆回收，另有固定种子的父子进程堆负载及分配失败审计，见 [HEAP.md](HEAP.md)。原用户 Shell 已可通过标准描述符、匿名管道和 execv 从内置目录运行命令。普通磁盘和日志磁盘共用 [mini-vfs](../../vfs/src/lib.rs) 的路径、偏移和配额逻辑。COW 已覆盖用户写缺页、内核跨页写回与失败后重试，不意味着原普通应用已整体兼容。调度/等待队列及其他模块仍有不可恢复分配路径，不宣称全局 OOM 已解决。
 
 ArceOS 的 `axstd::process::exit` 关闭整机，不可用作用户进程 exit。本入口使用 `axtask::exit` 结束非初始用户任务，使用任务持有的 UspaceContext 进入用户态；不在内核栈 trap 保存区放置该初始现场，不启用第二套页分配器或调度器。
+
+## 匿名共享与阻塞通信
+
+`vmstat share` 展示同一次 `fork` 中的共享和隔离。子进程写入后退出，父进程仍能从原本未装入的页上读到 7。`vmstat relay` 在一页内存上传递 32 次请求与回复，最后检查平方和 11440。两条命令都能从无盘和带盘 Shell 运行。练习见 [L21](../../labs/L21/README.md)。
+
+```sh
+python3 migration/arceos/io_audit.py --case ipc
+python3 migration/arceos/io_audit.py --case ipc --eager-fork
+```
+
+测试用临时盘，在父进程收取退出状态前检查用户页回收，再核对定向唤醒、最后对端消失和三代进程之间的跨页传递。调度器仍按单核、每进程一个用户线程运行。不能将 `WAIT_WORD` 和 `WAKE_WORD` 当作完整 Linux futex 接口。
 
 ## 私有映射与共享写回
 
@@ -90,7 +101,7 @@ python3 migration/arceos/shared_audit.py --sync
 
 `--check` 还会在临时副本上测试 VirtIO 只读、扇区读写错误、关机刷新失败和重启读回。故障由 QEMU 的 blkdebug 注入，内核不提供注入接口。遇到 `disk state=aborted` 应保留原镜像，在副本上离线检查后再决定如何恢复。见[设备错误和缓存一致性](../../docs/iterations/2026-12-12-arceos-disk-io.md)。
 
-使用 `python3 migration/arceos/disk_upgrade.py` 验证从 v0.4.1 镜像升级。入口会在临时目录构建历史内核，要求本地 Git 包含历史提交，并具备原内核和 ArceOS 两套构建环境。升级自己的专用盘前先关机并备份，再用 `python3 migration/arceos/disk_shell.py --update` 更新镜像内的应用。
+使用 `python3 migration/arceos/disk_upgrade.py` 验证从 v0.4.1 镜像升级。普通盘和日志盘完成程序更新后，再次启动时都要读回用户数据、运行 `vmstat share` 和 `vmstat relay`，并核对整盘哈希没有变化。入口会在临时目录构建历史内核，要求本地 Git 包含历史提交，并具备原内核和 ArceOS 两套构建环境。升级自己的专用盘前先关机并备份，再用 `python3 migration/arceos/disk_shell.py --update` 更新镜像内的应用。
 
 文件描述符与阻塞管道的目标系统验收使用 `python3 migration/arceos/io_audit.py`。可用 `--case fd` 或 `--case pipe` 选择其一。[生命周期记录](../../docs/iterations/2026-12-01-arceos-io-lifecycle.md)
 
