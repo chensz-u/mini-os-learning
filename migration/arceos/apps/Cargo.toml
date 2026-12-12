@@ -173,3 +173,8 @@ required-features = ["io-audit"]
 name = "map_sync"
 path = "src/bin/map_sync.rs"
 required-features = ["io-audit"]
+
+[[bin]]
+name = "map_ipc"
+path = "src/bin/map_ipc.rs"
+required-features = ["io-audit"]

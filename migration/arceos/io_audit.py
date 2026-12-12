@@ -15,6 +15,7 @@ from tty_acceptance import BURST, verify_tty
 CASES = {'fd': ('fd_lifecycle', ('fd_exec_check',)),
          'pipe': ('pipe_lifecycle', ('pipe_exec_check', 'fault')),
          'mmap': ('map_lifecycle', ('exec_child',)),
+         'ipc': ('map_ipc', ()),
          'tty': ('console_wait', ())}
 
 
@@ -58,6 +59,9 @@ def main(cases, eager=False):
             if name == 'mmap':
                 from mmap_acceptance import verify_mmap
                 record['verified'] = verify_mmap(text, sector, 'eager' if eager else 'cow')
+            elif name == 'ipc':
+                from ipc_acceptance import verify_ipc
+                record['verified'] = verify_ipc(text, 'eager' if eager else 'cow')
             else:
                 record['verified'] = verify_tty(text) if name == 'tty' else verify(name, text)
             record['fs_check'] = subprocess.check_output([packer, image, '--check'], text=True).strip()
@@ -78,8 +82,8 @@ def main(cases, eager=False):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--case', choices=CASES)
-    parser.add_argument('--eager-fork', action='store_true', help='exercise mmap with private copies at fork')
+    parser.add_argument('--eager-fork', action='store_true', help='exercise memory tests with private copies at fork')
     args = parser.parse_args()
-    if args.eager_fork and args.case != 'mmap':
-        parser.error('--eager-fork requires --case mmap')
+    if args.eager_fork and args.case not in ('mmap', 'ipc'):
+        parser.error('--eager-fork requires --case mmap or --case ipc')
     main([args.case] if args.case else CASES, args.eager_fork)

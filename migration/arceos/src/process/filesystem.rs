@@ -13,7 +13,7 @@ pub(crate) fn read_program(pid: usize, path: &str) -> Result<Vec<u8>, isize> {
         .flatten()
         .find(|p| p.pid == pid)
         .ok_or(ENOSYS)?;
-    storage::read_program_at(&p.cwd, path)
+    storage::read_program_at(&p.live().cwd, path)
 }
 
 fn copy_in(space: &mut UserMemory, address: usize, out: &mut [u8]) -> Result<(), isize> {
@@ -82,7 +82,7 @@ pub(super) fn dispatch(pid: usize, op: usize, [a, b, c]: [usize; 3]) -> Result<i
         .iter()
         .position(|p| p.as_ref().is_some_and(|p| p.pid == pid))
         .ok_or(ENOSYS)?;
-    let p = table[index].as_mut().unwrap();
+    let p = table[index].as_mut().unwrap().live_mut();
     let cwd = p.cwd.clone();
     let mut bytes = [0; 255];
     match op {
@@ -116,7 +116,8 @@ pub(super) fn dispatch(pid: usize, op: usize, [a, b, c]: [usize; 3]) -> Result<i
                     table
                         .iter()
                         .flatten()
-                        .any(|proc| proc.state != TASK_ZOMBIE && proc.cwd.inode_id() == inode)
+                        .filter_map(|proc| proc.resources.as_ref())
+                        .any(|live| live.cwd.inode_id() == inode)
                 })?,
             }
             Ok(0)
@@ -217,6 +218,7 @@ pub(super) fn dispatch(pid: usize, op: usize, [a, b, c]: [usize; 3]) -> Result<i
             let count = table
                 .iter()
                 .flatten()
+                .filter_map(|p| p.resources.as_ref())
                 .flat_map(|p| &p.files)
                 .filter(|entry| matches!(entry, Some(Entry::File(_))))
                 .count();
@@ -229,6 +231,7 @@ pub(super) fn dispatch(pid: usize, op: usize, [a, b, c]: [usize; 3]) -> Result<i
             table[index]
                 .as_mut()
                 .unwrap()
+                .live_mut()
                 .space
                 .write_user(a.into(), raw)
                 .map_err(memory_error)?;

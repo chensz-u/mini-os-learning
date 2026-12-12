@@ -426,11 +426,6 @@ impl UserMemory {
             flags,
         })
     }
-
-    // Zombie page tables must survive the task switch. File pins need not.
-    pub(crate) fn take_mappings(&mut self) -> Vec<Region> {
-        core::mem::take(&mut self.regions)
-    }
 }
 
 fn round_length(length: usize) -> Result<usize, isize> {

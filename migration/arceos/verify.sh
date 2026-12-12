@@ -36,6 +36,7 @@ run_case journal journal_shell.py --check
 run_case upgrade disk_upgrade.py
 run_case io io_audit.py
 run_case mmap-eager io_audit.py --case mmap --eager-fork
+run_case ipc-eager io_audit.py --case ipc --eager-fork
 run_case shared shared_audit.py
 run_case shared-eager shared_audit.py --eager-fork
 run_case sync shared_audit.py --sync

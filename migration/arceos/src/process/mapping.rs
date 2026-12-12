@@ -1,7 +1,7 @@
 //! File and anonymous mapping ABI. Pin the file once, never keep a descriptor lock across a fault.
 #[cfg(feature = "disk-shell")]
 use super::fd;
-use super::{Process, TABLE};
+use super::{Resources, TABLE};
 use axhal::context::TrapFrame;
 
 fn mapping_write(prot: usize) -> Result<bool, isize> {
@@ -12,7 +12,7 @@ fn mapping_write(prot: usize) -> Result<bool, isize> {
     }
 }
 
-fn mmap(p: &mut Process, frame: &TrapFrame) -> Result<usize, isize> {
+fn mmap(p: &mut Resources, frame: &TrapFrame) -> Result<usize, isize> {
     use crate::memory::Backing;
     use mini_abi::{EBADF, EINVAL, MAP_ANONYMOUS, MAP_PRIVATE};
     let r = &frame.regs;
@@ -47,15 +47,24 @@ fn mmap(p: &mut Process, frame: &TrapFrame) -> Result<usize, isize> {
 }
 
 #[cfg(feature = "disk-shell")]
-pub(super) fn rearm(table: &mut [Option<Process>]) {
-    for p in table.iter_mut().flatten() {
+pub(super) fn rearm(table: &mut [Option<super::Process>]) {
+    for p in table
+        .iter_mut()
+        .flatten()
+        .filter_map(|p| p.resources.as_mut())
+    {
         p.space.rearm_clean();
     }
 }
 
 pub(super) fn dispatch(pid: usize, frame: &TrapFrame, number: usize) -> Result<isize, isize> {
     let mut table = TABLE.lock();
-    let p = table.iter_mut().flatten().find(|p| p.pid == pid).unwrap();
+    let p = table
+        .iter_mut()
+        .flatten()
+        .find(|p| p.pid == pid)
+        .unwrap()
+        .live_mut();
     let r = &frame.regs;
     match number {
         mini_abi::MMAP => return mmap(p, frame).map(|addr| addr as isize),
