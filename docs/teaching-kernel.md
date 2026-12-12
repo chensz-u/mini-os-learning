@@ -21,11 +21,12 @@ help
 hello
 sum 10 20
 writefile student.txt hello
+sync student.txt
 cat student.txt
 shutdown
 ```
 
-hello 刻意退出 7；sum 输出 30；writefile 写 5 字节，cat 读 hello。shutdown 正常返回 Linux。首次缺少 `build/fs.img` 时 run 自动创建，后续保留已有文件；重新启动后仍能 cat student.txt。详细步骤见[快速复现](quickstart.md)与 [M3 演示](demos/m3-shell-and-files.md)。
+hello 刻意退出 7；sum 输出 30；writefile 写 5 字节，`sync student.txt` 同步文件系统块缓存，成功时输出 `[shell] synced student.txt`。cat 读 hello。shutdown 正常返回 Linux。首次缺少 `build/fs.img` 时 run 自动创建，后续保留已有文件；重新启动后仍能 cat student.txt。详细步骤见[快速复现](quickstart.md)与 [M3 演示](demos/m3-shell-and-files.md)。
 
 ## 从哪里开始学
 
