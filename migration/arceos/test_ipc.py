@@ -83,7 +83,7 @@ def relay():
             f'MINIOS ARCEOS process waited parent={parent} child={leaf} status={code}',
             f'MINIOS ARCEOS process exit pid={parent} status=55',
             f'MINIOS ARCEOS process waited parent=17 child={parent} status=55',
-            f'USER ipc relay round={i} child={parent} byte={100+i} status={code} cold=2 released=2',
+            f'USER ipc relay round={i} child={parent} byte={100+i} status={code} signaled=1 cold=2 released=2',
         ])
         tag = f'stable round={i}' if i else 'baseline'
         rows.append(f'USER ipc {tag} pages=512 heap=8500 data=17 tables=4')
@@ -131,7 +131,7 @@ class IpcEvidence(unittest.TestCase):
         for old, new in [('new_root=0x802000', 'new_root=0x801000'), ('retained=K', 'retained=N'),
                          ('observed=K', 'observed=N'), ('waiter=-32', 'waiter=0'), ('parent=30 child=31', 'parent=17 child=31'),
                          ('target=31', 'target=30'), ('round=0 child=30', 'round=1 child=32'),
-                         ('byte=101', 'byte=102'), ('heap=8500', 'heap=8501'), ('cold=2', 'cold=1')]:
+                         ('byte=101', 'byte=102'), ('heap=8500', 'heap=8501'), ('cold=2', 'cold=1'), ('signaled=1', 'signaled=0')]:
             with self.subTest(old=old), self.assertRaises(ValueError):
                 verify_ipc(OK.replace(old, new, 1))
 

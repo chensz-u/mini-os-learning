@@ -305,6 +305,8 @@ fn relay(round: u8) {
     let base = map(5, SHARED);
     let middle = base + 2 * PAGE;
     let code = 0x01020300 + round as i32;
+    let root = getpid() as usize;
+    let signal = base + 3 * PAGE;
     assert_eq!(unsafe { mprotect(middle, PAGE, PROT_READ) }, 0);
     let child = fork();
     if child == 0 {
@@ -325,10 +327,16 @@ fn relay(round: u8) {
         residency(base + PAGE, [1, 1, 0]);
         assert_eq!(unsafe { madvise(base + PAGE, 2 * PAGE, MADV_DONTNEED) }, 0);
         residency(base + PAGE, [0; 3]);
+        // Explicit notification wins even when immediately followed by
+        // detaching the remaining mappings. The signal page stays cold.
+        blocked(root);
+        assert_eq!(wake_word(signal, 1), 1);
         release(base + PAGE, 3);
         exit(55);
     }
     assert!(child > 0);
+    let resumed = wait_word(signal, 0);
+    assert_eq!(resumed, 0);
     wait(child as usize, 55);
     residency(base, [0; 5]);
     let cold = vmstat();
@@ -341,7 +349,7 @@ fn relay(round: u8) {
     release(base, 5);
     assert_eq!(vmstat().global_data_frames, before.global_data_frames);
     println!(
-        "USER ipc relay round={} child={} byte={} status={} cold=2 released=2",
+        "USER ipc relay round={} child={} byte={} status={} signaled=1 cold=2 released=2",
         round, child, byte, status
     );
 }

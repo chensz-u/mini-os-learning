@@ -107,7 +107,7 @@ def verify_ipc(text, mode='cow'):
         wait(leaf, code, middle)
         take(f'MINIOS ARCEOS process exit pid={middle} status=55')
         wait(middle, 55)
-        take(f'USER ipc relay round={i} child={middle} byte={100+i} status={code} cold=2 released=2')
+        take(f'USER ipc relay round={i} child={middle} byte={100+i} status={code} signaled=1 cold=2 released=2')
         tag = 'baseline' if not i else f'stable round={i}'
         resources = tuple(map(int, take(fr'USER ipc {tag} pages=(\d+) heap=(\d+) data=(\d+) tables=(\d+)')))
         if not i:
