@@ -128,12 +128,22 @@ fn journal_copy_is_new_checked_and_preserves_source() {
     assert!(bytes[2 * 1024 * 1024..] == before);
     bytes[512] = 1;
     fs::write(&dst, &bytes).unwrap();
-    assert!(!check().status.success());
+    let broken = check();
+    assert_eq!(broken.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8(broken.stderr).unwrap().trim(),
+        "fs-pack: check: corrupt journal; image unchanged"
+    );
     assert!(fs::read(&dst).unwrap() == bytes);
     bytes[512] = 0;
     bytes[0] ^= 1;
     fs::write(&dst, &bytes).unwrap();
-    assert!(!check().status.success());
+    let broken = check();
+    assert_eq!(broken.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8(broken.stderr).unwrap().trim(),
+        "fs-pack: check: corrupt journal; image unchanged"
+    );
     fs::write(&src, [0; 512]).unwrap();
     let invalid = dir.0.join("bad.img");
     assert!(!copy(&invalid).status.success());

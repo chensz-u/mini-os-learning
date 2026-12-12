@@ -90,6 +90,26 @@ impl State {
     }
 }
 
+/// A diagnostic for the journal prefix only. A valid redo record still
+/// requires replay before anyone can check or use the filesystem tree.
+#[derive(Debug, Eq, PartialEq)]
+pub enum JournalStatus {
+    /// No committed sectors and no detached files.
+    Clean,
+    /// Number of verified sectors to install before inspecting the tree.
+    Replay(usize),
+    /// Number of detached inode candidates to check on a writable mount.
+    Reclaim(usize),
+}
+
+/// Offline inspection accepts only a reader. It uses the mount decoder but
+/// cannot install a commit, clear the marker or reclaim an inode.
+pub fn inspect(
+    read: impl FnMut(usize, &mut [u8]) -> Result<(), FsError>,
+) -> Result<JournalStatus, FsError> {
+    Journal::load(read, false, &mut Vec::new())
+}
+
 /// Journaled block device. Addresses above this layer are always logical.
 /// Sector writes must be atomic and the backing device must honor barriers.
 pub struct Journal {
@@ -102,27 +122,18 @@ impl Journal {
     /// Validate the volume and replay a complete commit before opening easy-fs.
     /// The caller checks physical geometry. Opening never formats a device.
     pub fn open(raw: Arc<dyn BlockDevice>) -> Result<Self, FsError> {
-        let mut sector = CLEAN;
-        raw.try_read_block(0, &mut sector)?;
-        format::decode_control(&sector)?;
-        raw.try_read_block(1, &mut sector)?;
         let mut staged = Vec::new();
         staged
             .try_reserve_exact(MAX_RECORDS)
             .map_err(|_| FsError::NoMemory)?;
-        let mut replayed = 0;
-        if sector != CLEAN {
-            let count = format::record_count(&sector)?;
-            if raw.read_only() {
-                return Err(FsError::ReadOnly);
-            }
-            Self::load(&*raw, count, &mut staged)?;
-            // Validate every entry before the first home-sector write.
-            if format::marker(&staged) != sector {
-                return Err(FsError::Corrupt);
-            }
+        Self::load(
+            |id, out| raw.try_read_block(id, out),
+            raw.read_only(),
+            &mut staged,
+        )?;
+        let replayed = staged.len();
+        if replayed != 0 {
             Self::install(&*raw, &staged)?;
-            replayed = count;
             staged.clear();
         }
         Ok(Self {
@@ -140,11 +151,35 @@ impl Journal {
         self.replayed
     }
 
-    fn load(raw: &dyn BlockDevice, count: usize, staged: &mut Vec<Entry>) -> Result<(), FsError> {
+    fn load(
+        mut read: impl FnMut(usize, &mut [u8]) -> Result<(), FsError>,
+        reject_pending: bool,
+        staged: &mut Vec<Entry>,
+    ) -> Result<JournalStatus, FsError> {
+        let mut header = CLEAN;
+        read(0, &mut header)?;
+        let ids = format::decode_control(&header)?;
+        read(1, &mut header)?;
+        if header == CLEAN {
+            let orphans = ids.iter().filter(|&&id| id != 0).count();
+            return Ok(if orphans == 0 {
+                JournalStatus::Clean
+            } else {
+                JournalStatus::Reclaim(orphans)
+            });
+        }
+        let count = format::record_count(&header)?;
+        if reject_pending {
+            return Err(FsError::ReadOnly);
+        }
+        // On a live mount the buffer already holds MAX_RECORDS capacity.
+        staged
+            .try_reserve_exact(count)
+            .map_err(|_| FsError::NoMemory)?;
         let mut index = CLEAN;
         for i in 0..count {
             if i % PER_SECTOR == 0 {
-                raw.try_read_block(INDEX + i / PER_SECTOR, &mut index)?;
+                read(INDEX + i / PER_SECTOR, &mut index)?;
             }
             let pos = i % PER_SECTOR * 4;
             let destination = u32::from_le_bytes(index[pos..pos + 4].try_into().unwrap());
@@ -156,13 +191,16 @@ impl Journal {
                 return Err(FsError::Corrupt);
             }
             let mut bytes = CLEAN;
-            raw.try_read_block(PAYLOAD + i, &mut bytes)?;
+            read(PAYLOAD + i, &mut bytes)?;
             if target == 0 {
                 format::decode_control(&bytes)?;
             }
             staged.push(Entry { destination, bytes });
         }
-        Ok(())
+        if format::marker(staged) != header {
+            return Err(FsError::Corrupt);
+        }
+        Ok(JournalStatus::Replay(count))
     }
 
     fn persist(&self, entries: &[Entry]) -> Result<(), FsError> {

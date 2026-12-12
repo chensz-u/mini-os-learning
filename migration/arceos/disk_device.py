@@ -60,7 +60,7 @@ def unique_sector(image, data):
     raise ValueError('no unique sector in test image for the requested payload')
 
 
-def inject(command, config, event, sector=None, *, once=False):
+def inject(command, config, event, sector=None, *, once=False, stop=False):
     rule = f'[inject-error]\nevent = "{event}"\nerrno = "5"\nimmediately = "on"\n'
     if sector is not None:
         rule += f'sector = "{sector}"\n'
@@ -69,7 +69,11 @@ def inject(command, config, event, sector=None, *, once=False):
     config.write_text(rule)
     drive = command.index('-drive') + 1
     command[drive] = command[drive].replace('file=', f'file=blkdebug:{config}:')
-    command[drive] += ',cache=writeback,werror=report,rerror=report'
+    # Keep an explicit drive policy (notably the journal's writethrough).
+    if ',cache=' not in command[drive]:
+        command[drive] += ',cache=writeback'
+    command[drive] += ',werror=stop' if stop else ',werror=report'
+    command[drive] += ',rerror=report'
     return rule
 
 

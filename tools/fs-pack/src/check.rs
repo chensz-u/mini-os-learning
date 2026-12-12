@@ -1,6 +1,7 @@
 //! Read-only validation of the fixed MiniOS image format, before typed access.
 use super::{valid_name, BLOCKS};
-use easy_fs::journal::{empty_control, HOME, VOLUME_BLOCKS};
+use easy_fs::journal::{empty_control, inspect, JournalStatus, HOME, VOLUME_BLOCKS};
+use easy_fs::FsError;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -215,15 +216,29 @@ pub fn file(input: &mut File) -> Result<CheckedVolume, String> {
         return Err("check: expected a 32 MiB raw or 34 MiB journal image".into());
     }
     let home_offset = if len == (VOLUME_BLOCKS * BLOCK) as u64 {
-        input.rewind().map_err(|e| e.to_string())?;
-        let mut prefix = [0; 2 * BLOCK];
-        input.read_exact(&mut prefix).map_err(|e| e.to_string())?;
-        if prefix[..BLOCK] != empty_control() || prefix[BLOCK..] != [0; BLOCK] {
-            return Err(
-                "check: journal needs recovery or has an invalid header; image unchanged".into(),
-            );
+        let status = inspect(|sector, out| {
+            input
+                .seek(SeekFrom::Start((sector * BLOCK) as u64))
+                .and_then(|_| input.read_exact(out))
+                .map_err(|_| FsError::Io)
+        })
+        .map_err(|error| match error {
+            FsError::Corrupt => "check: corrupt journal; image unchanged".to_string(),
+            _ => format!("check: cannot inspect journal: {error:?}; image unchanged"),
+        })?;
+        match status {
+            JournalStatus::Clean => (HOME * BLOCK) as u64,
+            JournalStatus::Replay(sectors) => {
+                return Err(format!(
+                    "check: journal needs recovery: committed sectors={sectors}; image unchanged"
+                ));
+            }
+            JournalStatus::Reclaim(orphans) => {
+                return Err(format!(
+                    "check: journal needs recovery: detached inodes={orphans}; image unchanged"
+                ));
+            }
         }
-        (HOME * BLOCK) as u64
     } else {
         0
     };

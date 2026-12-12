@@ -1,6 +1,6 @@
 //! Crash cuts across a volatile write cache and a synchronous device.
 use easy_fs::{
-    journal::{empty_control, Journal, Transactions, HOME, VOLUME_BLOCKS},
+    journal::{empty_control, inspect, Journal, JournalStatus, Transactions, HOME, VOLUME_BLOCKS},
     BlockDevice, FsError, BLOCK_SZ,
 };
 use std::convert::TryInto;
@@ -156,6 +156,22 @@ fn pending() -> Arc<Medium> {
     assert_ne!(disk.sector(1), [0; BLOCK_SZ]);
     let reboot = disk.0.lock().unwrap().reboot();
     reboot
+}
+
+#[test]
+fn inspection_distinguishes_redo_from_reclaim_without_writes() {
+    let disk = pending();
+    let status = || inspect(|id, out| disk.try_read_block(id, out));
+    assert_eq!(status(), Ok(JournalStatus::Replay(2)));
+    assert!(disk.0.lock().unwrap().accepted.is_empty());
+    let j = Journal::open(disk.clone()).unwrap();
+    assert_eq!(status(), Ok(JournalStatus::Clean));
+    j.set_orphan(42, true).unwrap();
+    j.commit().unwrap();
+    let writes = disk.0.lock().unwrap().accepted.len();
+    assert_eq!(status(), Ok(JournalStatus::Reclaim(1)));
+    assert_eq!(disk.0.lock().unwrap().accepted.len(), writes);
+    assert_eq!(inspect(|_, _| Err(FsError::Io)), Err(FsError::Io));
 }
 
 #[test]

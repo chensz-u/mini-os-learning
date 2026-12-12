@@ -4,10 +4,11 @@ import shutil
 import struct
 import subprocess
 
+from disk_device import inject
 from disk_shell import PROGRAMS, counters, qemu
 from journal_crash import interrupt_write
 from shell import digest
-from shell_session import session
+from shell_session import session, verify
 
 BLOCK = 512
 HOME = 4096
@@ -47,7 +48,8 @@ def require_replay(text, expected):
     lines = [line for line in text.splitlines() if line.startswith('MINIOS ARCEOS journal')]
     if lines != [f'MINIOS ARCEOS journal v=1 replayed={expected}']:
         raise AssertionError(f'incorrect journal recovery count: {lines}')
-    if lines[0] not in text.split('MINIOS ARCEOS mounted easy-fs', 1)[0]:
+    mount = 'MINIOS ARCEOS mounted easy-fs blocks=65536 size=512'
+    if text.splitlines().count(mount) != 1 or lines[0] not in text.split(mount, 1)[0]:
         raise AssertionError('journal must recover before the filesystem is published')
     if 'MINIOS ARCEOS disk error' in text or 'MINIOS ARCEOS disk state=' in text:
         raise AssertionError('unexpected device failure during recovery')
@@ -62,8 +64,39 @@ def require_rejection(text, errno):
         raise AssertionError('rejected disk reached userspace or produced wrong mount error')
 
 
+def require_failed_write(text, sector):
+    # EIO must be returned to mkdir in this boot, before any other client
+    # can start a fresh transaction or report a successful shutdown.
+    expected = f'MINIOS ARCEOS disk error op=write sector={sector} errno=-5'
+    aborted = 'MINIOS ARCEOS disk state=aborted'
+    events = [line for line in text.splitlines() if line.startswith('MINIOS ARCEOS disk ')]
+    parts = text.split('mini-os> ')
+    if (events != [expected, aborted] or len(parts) != 4 or 'user trap' in text
+            or expected not in parts[1].splitlines()):
+        raise AssertionError(f'unexpected write failure at sector {sector}: {events}')
+    require_replay(parts[0], 0)
+    before, _, after = parts[1].partition(expected)
+    if 'MINIOS ARCEOS exec committed ' not in before or 'mkdir: lesson: -5 (EIO)' not in after:
+        raise AssertionError('write failure outside the mkdir operation')
+    verify(text, ['mkdir lesson', 'sum 1 2', 'shutdown'], {
+        'mkdir lesson': ('mkdir: lesson: -5 (EIO)', [1]),
+        'sum 1 2': ('[shell] exec failed=-5 (EIO)', [127]),
+    }, sync_error=aborted, exec_errors={'sum 1 2': -5})
+
+
 def check_recovery(binary, image, packer, out, report):
     runs = report['runs']
+
+    def diagnose(volume, reason):
+        before = digest(volume)
+        if volume == image and before != runs[-1]['after_sha256']:
+            raise AssertionError('pending transaction changed before offline inspection')
+        check = subprocess.run([packer, volume, '--check'], text=True, capture_output=True)
+        expected = f'fs-pack: check: {reason}; image unchanged'
+        if (check.returncode != 1 or check.stdout or check.stderr.strip() != expected
+                or digest(volume) != before):
+            raise AssertionError(f'offline check expected {expected!r}, got {check!r}')
+        report.setdefault('diagnostics', []).append(dict(reason=reason, sha256=before))
 
     def cut(name, sector, commands):
         serial = out / f'journal-{name}.log'
@@ -89,12 +122,15 @@ def check_recovery(binary, image, packer, out, report):
         print(f'{name}: paused at sector {sector}, pending={len(entries)}', flush=True)
         return entries
 
-    def boot(name, commands, *, readonly=False, reject=None, volume=image):
+    def boot(name, commands, *, readonly=False, reject=None, volume=image, fail_write=None):
         command = qemu(binary, volume, journal=True, read_only=readonly)
         serial = out / f'journal-{name}.log'
         run = dict(name=name, command=command, commands=commands, before_sha256=digest(volume))
         runs.append(run)
         count = len(pending(volume))
+        if fail_write is not None:
+            run['blkdebug'] = inject(command, volume.with_suffix('.conf'), 'write_aio',
+                                     fail_write, once=True)
         with serial.open('wb') as log:
             try:
                 text = session(command, log, commands)
@@ -102,6 +138,10 @@ def check_recovery(binary, image, packer, out, report):
             finally:
                 log.flush()
                 run.update(serial_sha256=digest(serial), after_sha256=digest(volume))
+        if fail_write is not None:
+            require_failed_write(text, fail_write)
+            run['redo'] = pending(volume)
+            return run['redo']
         if (readonly or reject) and run['before_sha256'] != run['after_sha256']:
             raise AssertionError(f'{name}: non-writing boot modified the disk')
         if reject is not None:
@@ -126,9 +166,7 @@ def check_recovery(binary, image, packer, out, report):
     entries = cut('checkpoint', BITMAP, mkdir)
     if BITMAP not in entries:
         raise AssertionError('missing bitmap in the interrupted mkdir')
-    check = subprocess.run([packer, image, '--check'], text=True, capture_output=True)
-    if check.returncode != 1 or 'journal needs recovery' not in check.stderr or digest(image) != runs[-1]['after_sha256']:
-        raise AssertionError('offline check did not reject the pending transaction read-only')
+    diagnose(image, f'journal needs recovery: committed sectors={len(entries)}')
     boot('dirty-ro', [], readonly=True, reject=-30)
     damaged = image.with_name('damaged.img')
     shutil.copyfile(image, damaged)
@@ -137,6 +175,7 @@ def check_recovery(binary, image, packer, out, report):
         first = f.read(1)[0]
         f.seek(-1, 1)
         f.write(bytes([first ^ 1]))
+    diagnose(damaged, 'corrupt journal')
     boot('bad-payload', [], reject=-5, volume=damaged)
     if cut('replay', BITMAP, []) != entries:
         raise AssertionError('interrupted replay lost the original commit')
@@ -149,8 +188,24 @@ def check_recovery(binary, image, packer, out, report):
     orphan = cut('orphan', 0, ['rm lesson/note >> lesson/note'])
     if 0 not in orphan or not any(read_sector(image, orphan[0])[8:8+2*129]):
         raise AssertionError('detached inode missing from the committed descriptor')
+    diagnose(image, f'journal needs recovery: committed sectors={len(orphan)}')
     reclaimed, = boot('reclaim', ['cat /lesson/note', 'rmdir lesson', 'df', 'shutdown'])
     clean, = boot('clean', ['ls /lesson', 'df', 'shutdown'], readonly=True)
     if not baseline == reclaimed == clean:
         raise AssertionError('bitmap, file or logical quota counters did not return to baseline')
     print('directory, file, orphan and quota counters restored', flush=True)
+
+    # An I/O error delivered to a running guest has two durable outcomes.
+    attempts = ['mkdir lesson', 'sum 1 2', 'shutdown']
+    before = home_digest(image)
+    if boot('error-marker', attempts, fail_write=1) or home_digest(image) != before:
+        raise AssertionError('failed marker write published an uncommitted directory')
+    previous, = boot('retry-old', ['ls /lesson', 'mkdir lesson', 'rmdir lesson', 'df', 'shutdown'])
+    committed = boot('error-install', attempts, fail_write=BITMAP)
+    if BITMAP not in committed:
+        raise AssertionError('failed installation did not preserve a committed bitmap')
+    diagnose(image, f'journal needs recovery: committed sectors={len(committed)}')
+    restored, = boot('retry-new', ['cd lesson', 'pwd', 'cd /', 'rmdir lesson', 'df', 'shutdown'])
+    if previous != baseline or restored != baseline:
+        raise AssertionError('directory resources not restored after live write errors')
+    print('live EIO: old state before marker, replay after marker, both mounts recovered', flush=True)

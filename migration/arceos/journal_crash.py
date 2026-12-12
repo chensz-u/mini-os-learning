@@ -17,12 +17,7 @@ def interrupt_write(command, image, sector, commands, serial, events, *, timeout
     with tempfile.TemporaryDirectory(prefix='minios-stop-') as tmp:
         cfg = Path(tmp) / 'write.conf'
         command = list(command)
-        index = command.index('-drive') + 1
-        command[index] = command[index].replace(',cache=writethrough', '')
-        rule = inject(command, cfg, 'write_aio', sector, once=True)
-        # Use the launcher's synchronous host-cache policy, stopping on I/O error.
-        command[index] = command[index].replace('cache=writeback,werror=report',
-                                                'cache=writethrough,werror=stop')
+        rule = inject(command, cfg, 'write_aio', sector, once=True, stop=True)
         monitor, child = socket.socketpair()
         with monitor, child, serial.open('wb') as log, events.open('w') as trace:
             command.extend(['-S', '-chardev', f'socket,id=control,fd={child.fileno()}',
