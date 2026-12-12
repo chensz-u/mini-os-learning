@@ -12,3 +12,4 @@ spin = "=0.9.9"
 
 [features]
 file-probe = []
+mapped-pages = []

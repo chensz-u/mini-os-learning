@@ -163,3 +163,8 @@ path = "../../../user/src/bin/capacity.rs"
 name = "console_wait"
 path = "src/bin/console_wait.rs"
 required-features = ["io-audit"]
+
+[[bin]]
+name = "map_shared"
+path = "src/bin/map_shared.rs"
+required-features = ["io-audit"]

@@ -517,3 +517,31 @@ fn journal_rejects_a_live_inode_in_orphan_list_before_reclamation() {
     );
     assert!(before == *raw.0.lock());
 }
+
+#[cfg(feature = "mapped-pages")]
+#[test]
+fn mapped_writeback_is_positional_and_cannot_grow_or_retarget_the_inode() {
+    let _serial = TEST_LOCK.lock();
+    let disk = Arc::new(MemoryDisk(Mutex::new(vec![0; BLOCKS * BLOCK_SZ])));
+    let fs = EasyFileSystem::create(disk, BLOCKS as u32, 1);
+    *ROOT.lock() = Some(Arc::new(EasyFileSystem::root_inode(&fs)));
+    let mut f = open("mapped", CREATE | 2).unwrap();
+    assert_eq!(f.write(b"abc"), Ok(3));
+    let reader = open("mapped", 0).unwrap().mapping().unwrap();
+    assert_eq!(reader.write_back(0, b"zzz"), Err(mini_abi::EBADF));
+    let pin = f.mapping().unwrap();
+    assert_eq!(pin.write_back(1, b"12345"), Ok(2));
+    assert_eq!(f.stat().unwrap().size_bytes, 3);
+    assert_eq!(f.offset, 3);
+    assert_eq!(pin.write_back(3, b"x"), Err(mini_abi::EIO));
+    unlink("mapped").unwrap();
+    let mut new = open("mapped", CREATE | 2).unwrap();
+    new.write(b"new").unwrap();
+    drop(f);
+    assert_eq!(pin.write_back(0, b"z"), Ok(1));
+    let mut bytes = [0; 3];
+    reader.read_at(0, &mut bytes).unwrap();
+    assert_eq!(&bytes, b"z12");
+    new.mapping().unwrap().read_at(0, &mut bytes).unwrap();
+    assert_eq!(&bytes, b"new");
+}

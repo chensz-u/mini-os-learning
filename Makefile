@@ -19,6 +19,7 @@ host-test:
 	cargo test --locked -p mini-abi -p learning-core
 	cargo test --locked -p easy-fs --lib --test journal
 	cargo test --locked -p mini-vfs --lib -- --test-threads=1
+	cargo test --locked -p mini-vfs --lib --features mapped-pages mapped_writeback -- --test-threads=1
 	cargo test --locked -p fs-pack -- --test-threads=1
 	cargo test --locked -p fs-pack --features directory-test --test directories failures -- --test-threads=1
 	cargo test --locked -p fs-pack --features directory-test --test directories parent_index_preparation -- --test-threads=1

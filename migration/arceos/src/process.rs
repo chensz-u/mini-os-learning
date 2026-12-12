@@ -68,14 +68,22 @@ pub(crate) fn read_user(pid: usize, address: usize, bytes: &mut [u8]) -> Result<
     })
 }
 
-/// Commit an already prepared image. No fallible operation remains here.
+/// Flush old shared mappings before the irreversible root switch.
 pub(crate) fn commit_image(
     pid: usize,
     prepared: crate::exec::PreparedProgram,
     frame: &mut TrapFrame,
-) -> (usize, usize) {
+) -> Result<(usize, usize), isize> {
     let _guard = kernel_guard::NoPreemptIrqSave::new();
     let mut table = TABLE.lock();
+    let process = table.iter_mut().flatten().find(|p| p.pid == pid).unwrap();
+    #[cfg(feature = "disk-shell")]
+    {
+        let result = process.space.flush_mappings();
+        mapping::rearm(&mut *table);
+        result?;
+    }
+    #[cfg(feature = "disk-shell")]
     let process = table.iter_mut().flatten().find(|p| p.pid == pid).unwrap();
     let old_root = process.space.page_table_root();
     let new_root = prepared.space.page_table_root();
@@ -88,7 +96,7 @@ pub(crate) fn commit_image(
     *frame = prepared.frame;
     drop(table);
     fd::release(old);
-    (old_root.as_usize(), new_root.as_usize())
+    Ok((old_root.as_usize(), new_root.as_usize()))
 }
 
 #[cfg(feature = "allocation-audit")]
@@ -120,6 +128,11 @@ pub fn exited(pid: usize, status: i32) {
     let mut released = None;
     let mut table = TABLE.lock();
     if let Some(p) = table.iter_mut().flatten().find(|p| p.pid == pid) {
+        #[cfg(feature = "disk-shell")]
+        if let Err(error) = p.space.flush_mappings() {
+            println!("MINIOS ARCEOS exit writeback pid={pid} error={error}");
+            crate::storage::FileMapping::defer_error();
+        }
         released = Some((core::mem::take(&mut p.files), p.space.take_mappings()));
         p.state = mini_abi::TASK_ZOMBIE;
         p.status = status;
@@ -128,6 +141,8 @@ pub fn exited(pid: usize, status: i32) {
             child.parent = usize::MAX;
         }
     }
+    #[cfg(feature = "disk-shell")]
+    mapping::rearm(&mut *table);
     drop(table);
     fd::release(released);
     collect_orphans();
@@ -417,6 +432,7 @@ pub fn syscall(pid: usize, frame: &TrapFrame, number: usize) -> isize {
         mini_abi::CLOSE => fd::close(pid, frame.regs.a0),
         mini_abi::DUP2 => fd::dup2(pid, frame.regs.a0, frame.regs.a1),
         mini_abi::MMAP
+        | mini_abi::MSYNC
         | mini_abi::MUNMAP
         | mini_abi::MINCORE
         | mini_abi::MPROTECT

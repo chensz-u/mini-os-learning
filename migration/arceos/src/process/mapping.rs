@@ -1,4 +1,4 @@
-//! Private mapping ABI. Pin the file once, never keep a descriptor lock across a fault.
+//! File and anonymous mapping ABI. Pin the file once, never keep a descriptor lock across a fault.
 #[cfg(feature = "disk-shell")]
 use super::fd;
 use super::{Process, TABLE};
@@ -25,20 +25,32 @@ fn mmap(p: &mut Process, frame: &TrapFrame) -> Result<usize, isize> {
             return Err(EINVAL);
         }
         Backing::Anonymous
-    } else if r.a3 == MAP_PRIVATE {
+    } else if r.a3 == MAP_PRIVATE || r.a3 == mini_abi::MAP_SHARED {
         #[cfg(feature = "disk-shell")]
         {
             let Some(fd::Entry::File(file)) = p.files.get(r.a4).and_then(Option::as_ref) else {
                 return Err(EBADF);
             };
-            Backing::File(file.lock().mapping()?)
+            let pin = file.lock().mapping()?;
+            if r.a3 == mini_abi::MAP_SHARED {
+                Backing::shared(pin, writable)?
+            } else {
+                Backing::File(pin)
+            }
         }
         #[cfg(not(feature = "disk-shell"))]
         return Err(EBADF);
     } else {
         return Err(EINVAL);
     };
-    p.space.map_private(r.a1, writable, backing, r.a5)
+    p.space.map_region(r.a1, writable, backing, r.a5)
+}
+
+#[cfg(feature = "disk-shell")]
+pub(super) fn rearm(table: &mut [Option<Process>]) {
+    for p in table.iter_mut().flatten() {
+        p.space.rearm_clean();
+    }
 }
 
 pub(super) fn dispatch(pid: usize, frame: &TrapFrame, number: usize) -> Result<isize, isize> {
@@ -48,10 +60,24 @@ pub(super) fn dispatch(pid: usize, frame: &TrapFrame, number: usize) -> Result<i
     match number {
         mini_abi::MMAP => return mmap(p, frame).map(|addr| addr as isize),
         mini_abi::MINCORE => p.space.mincore(r.a0, r.a1, r.a2)?,
-        mini_abi::MADVISE if r.a2 == mini_abi::MADV_DONTNEED => p.space.discard(r.a0, r.a1)?,
+        #[cfg(feature = "disk-shell")]
+        mini_abi::MSYNC if r.a2 == mini_abi::MS_SYNC => {
+            let result = p.space.sync_mapped(r.a0, r.a1);
+            rearm(&mut *table);
+            result?;
+        }
+        mini_abi::MADVISE if r.a2 == mini_abi::MADV_DONTNEED => {
+            let result = p.space.discard(r.a0, r.a1);
+            #[cfg(feature = "disk-shell")]
+            rearm(&mut *table);
+            result?;
+        }
         mini_abi::MPROTECT => p.space.protect(r.a0, r.a1, mapping_write(r.a2)?)?,
         mini_abi::MUNMAP => {
-            p.space.unmap(r.a0, r.a1)?;
+            let result = p.space.unmap(r.a0, r.a1);
+            #[cfg(feature = "disk-shell")]
+            rearm(&mut *table);
+            result?;
             #[cfg(feature = "disk-shell")]
             {
                 crate::storage::prune();

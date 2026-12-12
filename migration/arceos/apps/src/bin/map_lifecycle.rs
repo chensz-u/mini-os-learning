@@ -128,7 +128,7 @@ fn boundaries() {
         (usize::MAX, RW, ANON, usize::MAX, 0, EINVAL),
         (PAGE, 2, ANON, usize::MAX, 0, EINVAL),
         (PAGE, 5, ANON, usize::MAX, 0, EINVAL),
-        (PAGE, RW, 1, 3, 0, EINVAL),
+        (PAGE, RW, MAP_SHARED | MAP_PRIVATE, 3, 0, EINVAL),
         (PAGE, RW, ANON, 3, 0, EINVAL),
         (PAGE, RW, ANON, usize::MAX, PAGE, EINVAL),
         (PAGE, RW, MAP_PRIVATE, 1, 0, EBADF),

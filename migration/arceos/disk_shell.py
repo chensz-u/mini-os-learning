@@ -29,6 +29,10 @@ PROGRAMS = {
     'cat note | upper | wc': ('bytes=7 lines=1', [0, 0, 0]),
     'ls': ('note 7', [0]),
     'cat note': ('sum=42', [0]),
+    'writefile --map note 4 84': ('[writefile] mapped note offset=4 bytes=2', [0]),
+    'writefile --map note 6 ab': ('writefile: mapped update failed=-22 (EINVAL)', [1]),
+    'cat ./note': ('sum=84', [0]),
+    'writefile --map note 4 42': ('[writefile] mapped note offset=4 bytes=2', [0]),
     'cat --map note | wc': ('bytes=7 lines=1', [0, 0]),
     'cat --map note.txt | wc': ('bytes=0 lines=0', [0, 0]),
     'cat --map hello | wc': (None, [0, 0]),
@@ -55,7 +59,8 @@ PROGRAMS = {
 }
 BOOTS = (
     ['df', 'mkdir lesson', 'cd lesson', 'pwd', 'sum 19 23 > note', 'vmstat map note',
-     'cat --map note | wc', 'cat note | upper | wc', 'ls', 'df', 'shutdown'],
+     'cat --map note | wc', 'cat note | upper | wc', 'writefile --map note 4 84',
+     'writefile --map note 6 ab', 'cat ./note', 'writefile --map note 4 42', 'ls', 'df', 'shutdown'],
     ['cd lesson', 'pwd', 'cat note', 'ls', 'df', 'rm note', 'cd /', 'rmdir lesson', 'df', 'shutdown'],
     ['ls /lesson', 'df', 'ls /', 'vmstat map note.txt', 'cat --map note.txt | wc',
      'cat --map hello | wc', 'ps', 'free', 'badsys', 'fscheck', 'capacity', 'lifecycle',

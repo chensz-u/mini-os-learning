@@ -9,7 +9,7 @@ use easy_fs::{BlockDevice, EasyFileSystem, FsError, Inode};
 use spin::Mutex;
 
 pub const BLOCKS: usize = 65536;
-const FILE_LIMIT: usize = 1024 * 1024;
+pub const FILE_LIMIT: usize = 1024 * 1024;
 const TOTAL_LIMIT: usize = 24 * FILE_LIMIT;
 const ENTRY_LIMIT: usize = 64;
 const CREATE: usize = mini_abi::OPEN_CREATE;
@@ -385,7 +385,22 @@ fn read_inode_program(inode: &Inode) -> Result<Vec<u8>, isize> {
     if inode.try_read_at(0, &mut bytes).map_err(errno)? != size {
         return Err(mini_abi::EIO);
     }
+    #[cfg(feature = "mapped-pages")]
+    overlay_program(inode, &mut bytes);
     Ok(bytes)
+}
+
+#[cfg(feature = "mapped-pages")]
+fn overlay_program(inode: &Inode, bytes: &mut [u8]) {
+    let file = REGISTRY
+        .lock()
+        .iter()
+        .flatten()
+        .filter_map(Weak::upgrade)
+        .find(|object| object.inode.inode_id() == inode.inode_id());
+    if let Some(file) = file {
+        file.overlay(0, bytes);
+    }
 }
 
 /// Read bounded ELF bytes; the loader validates the complete ELF structure.
@@ -410,6 +425,8 @@ pub fn read_program(name: &str) -> Result<Vec<u8>, isize> {
     if inode.try_read_at(0, &mut bytes).map_err(errno)? != size {
         return Err(mini_abi::EINVAL);
     }
+    #[cfg(feature = "mapped-pages")]
+    overlay_program(&inode, &mut bytes);
     Ok(bytes)
 }
 
@@ -465,7 +482,29 @@ pub fn try_sync() -> Result<(), isize> {
 static REGISTRY: Mutex<[Option<Weak<FileObject>>; 128]> = Mutex::new([const { None }; 128]);
 #[cfg(feature = "file-probe")]
 static RECLAIMS: AtomicUsize = AtomicUsize::new(0);
+/// The VM owns the resident pages. VFS only borrows the cache while copying
+/// a completed read or reflecting a successful positional write.
+#[cfg(feature = "mapped-pages")]
+pub trait MappedPages: core::any::Any + Send + Sync {
+    fn overlay(&self, offset: usize, bytes: &mut [u8]);
+    fn update(&self, offset: usize, bytes: &[u8], old_size: usize);
+}
+
+#[cfg(feature = "mapped-pages")]
+impl FileObject {
+    fn cache(&self) -> Option<Arc<dyn MappedPages>> {
+        self.pages.lock().as_ref().and_then(Weak::upgrade)
+    }
+    fn overlay(&self, offset: usize, bytes: &mut [u8]) {
+        if let Some(cache) = self.cache() {
+            cache.overlay(offset, bytes);
+        }
+    }
+}
+
 struct FileObject {
+    #[cfg(feature = "mapped-pages")]
+    pages: Mutex<Option<Weak<dyn MappedPages>>>,
     inode: Arc<Inode>,
     // Mapping pins also hold the object, but are not open file descriptions.
     descriptions: AtomicUsize,
@@ -682,6 +721,8 @@ pub fn open_at(cwd: &Arc<Inode>, path: &str, flags: usize) -> Result<OpenFile, i
             }
         };
         let object = Arc::new(FileObject {
+            #[cfg(feature = "mapped-pages")]
+            pages: Mutex::new(None),
             inode,
             descriptions: AtomicUsize::new(0),
             unlinked: AtomicBool::new(false),
@@ -690,6 +731,10 @@ pub fn open_at(cwd: &Arc<Inode>, path: &str, flags: usize) -> Result<OpenFile, i
         object
     };
     if flags & TRUNCATE != 0 {
+        #[cfg(feature = "mapped-pages")]
+        if object.cache().is_some() {
+            return Err(mini_abi::EBUSY);
+        }
         object.inode.try_clear().map_err(errno)?;
     }
     object.descriptions.fetch_add(1, Ordering::Relaxed);
@@ -710,7 +755,7 @@ impl Drop for OpenFile {
 /// Keeps even an unlinked file alive without acquiring its descriptor lock.
 /// A page fault may occur while that same descriptor is delivering a read.
 #[derive(Clone)]
-pub struct FileMapping(Arc<FileObject>);
+pub struct FileMapping(Arc<FileObject>, #[cfg(feature = "mapped-pages")] bool);
 
 impl FileMapping {
     /// Compare identity even if a name has since been unlinked and recreated.
@@ -721,7 +766,55 @@ impl FileMapping {
     /// On error discard the unpublished buffer, including any partial transfer.
     pub fn read_at(&self, offset: usize, bytes: &mut [u8]) -> Result<usize, isize> {
         offset.checked_add(bytes.len()).ok_or(mini_abi::EINVAL)?;
-        self.0.inode.try_read_at(offset, bytes).map_err(errno)
+        let n = self.0.inode.try_read_at(offset, bytes).map_err(errno)?;
+        #[cfg(feature = "mapped-pages")]
+        self.0.overlay(offset, &mut bytes[..n]);
+        Ok(n)
+    }
+}
+
+#[cfg(feature = "mapped-pages")]
+impl FileMapping {
+    pub fn cache(&self) -> Option<Arc<dyn MappedPages>> {
+        self.0.cache()
+    }
+
+    /// Single-hart process table exclusion serializes cache creation.
+    pub fn attach(&self, cache: &Arc<dyn MappedPages>) {
+        let mut slot = self.0.pages.lock();
+        assert!(slot.as_ref().and_then(Weak::upgrade).is_none());
+        *slot = Some(Arc::downgrade(cache));
+    }
+    pub fn detach_expired(&self) {
+        self.0.pages.lock().take_if(|w| w.strong_count() == 0);
+    }
+    pub fn writable(&self) -> bool {
+        self.1
+    }
+
+    /// A mapped store is confined to the current EOF. It consumes neither
+    /// the description's cursor nor its append policy, and cannot extend quota.
+    pub fn write_back(&self, offset: usize, bytes: &[u8]) -> Result<usize, isize> {
+        if !self.1 {
+            return Err(mini_abi::EBADF);
+        }
+        let size = self.0.inode.try_size().map_err(errno)?;
+        let n = size.saturating_sub(offset).min(bytes.len());
+        if n == 0 {
+            return Err(mini_abi::EIO);
+        }
+        let done = self
+            .0
+            .inode
+            .try_write_at(offset, &bytes[..n])
+            .map_err(errno)?;
+        if done != n {
+            return Err(mini_abi::EIO);
+        }
+        Ok(n)
+    }
+    pub fn defer_error() {
+        DEFERRED_IO_ERROR.store(true, Ordering::Relaxed);
     }
 }
 
@@ -739,7 +832,11 @@ impl OpenFile {
         if !self.readable {
             return Err(mini_abi::EBADF);
         }
-        Ok(FileMapping(self.object.clone()))
+        Ok(FileMapping(
+            self.object.clone(),
+            #[cfg(feature = "mapped-pages")]
+            self.writable,
+        ))
     }
 
     pub fn readable(&self) -> bool {
@@ -768,6 +865,8 @@ impl OpenFile {
             .inode
             .try_read_at(self.offset, bytes)
             .map_err(errno)?;
+        #[cfg(feature = "mapped-pages")]
+        self.object.overlay(self.offset, &mut bytes[..size]);
         deliver(&bytes[..size])?;
         self.offset += size;
         Ok(size)
@@ -801,6 +900,10 @@ impl OpenFile {
             .inode
             .try_write_at(start, bytes)
             .map_err(errno)?;
+        #[cfg(feature = "mapped-pages")]
+        if let Some(cache) = self.object.cache() {
+            cache.update(start, &bytes[..size], old_size);
+        }
         self.offset = start + size;
         Ok(size)
     }

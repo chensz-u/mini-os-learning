@@ -25,7 +25,7 @@ fn metadata(op: &str) {
     let mut start = 0;
     if op != "map" {
         start = space
-            .map_private(3 * PAGE, true, Backing::Anonymous, 0)
+            .map_region(3 * PAGE, true, Backing::Anonymous, 0)
             .unwrap();
     }
     let mid = start + PAGE;
@@ -33,14 +33,14 @@ fn metadata(op: &str) {
         // Force a real vector growth on the next split without assuming a capacity.
         while space.regions.len() < space.regions.capacity() {
             space
-                .map_private(PAGE, false, Backing::Anonymous, 0)
+                .map_region(PAGE, false, Backing::Anonymous, 0)
                 .unwrap();
         }
         space.write_user(mid.into(), b"v").unwrap();
     }
     let attempt = |space: &mut UserMemory| match op {
         "map" => space
-            .map_private(PAGE, true, Backing::Anonymous, 0)
+            .map_region(PAGE, true, Backing::Anonymous, 0)
             .map(|_| ()),
         "protect" => space.protect(mid, PAGE, false),
         "unmap" => space.unmap(mid, PAGE),
@@ -91,7 +91,7 @@ fn pair() -> (UserMemory, UserMemory) {
     let start = 0x600000 - PAGE;
     let bytes = super::heap::LIMIT - start;
     assert_eq!(
-        parent.map_private(bytes, true, Backing::Anonymous, 0),
+        parent.map_region(bytes, true, Backing::Anonymous, 0),
         Ok(start)
     );
     parent.write_user(CROSS.into(), b"old").unwrap();

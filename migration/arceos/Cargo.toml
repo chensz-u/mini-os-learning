@@ -8,7 +8,7 @@ publish = false
 
 [features]
 user-shell = []
-disk-shell = ["user-shell", "dep:axdriver", "dep:easy-fs", "dep:mini-vfs"]
+disk-shell = ["user-shell", "dep:axdriver", "dep:easy-fs", "dep:mini-vfs", "mini-vfs/mapped-pages"]
 disk-io-audit = ["disk-shell"]
 kernel-trap-audit = []
 allocation-audit = ["axalloc/minios-fault-injection"]

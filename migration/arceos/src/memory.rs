@@ -12,6 +12,8 @@ mod heap;
 #[cfg(feature = "allocation-audit")]
 pub(crate) mod mapping_audit;
 mod regions;
+#[cfg(feature = "disk-shell")]
+mod shared;
 pub(crate) use regions::Backing;
 mod stats;
 pub use stats::live_frames;
@@ -29,8 +31,39 @@ const USER_RW: MappingFlags = MappingFlags::USER
     .union(MappingFlags::WRITE);
 struct DataPage {
     physical: PhysAddr,
+    #[cfg(feature = "disk-shell")]
+    file: Option<shared::FilePage>,
 }
 impl DataPage {
+    fn shared_file(&self) -> bool {
+        #[cfg(feature = "disk-shell")]
+        {
+            self.file.is_some()
+        }
+        #[cfg(not(feature = "disk-shell"))]
+        {
+            false
+        }
+    }
+    fn clean_file(&self) -> bool {
+        #[cfg(feature = "disk-shell")]
+        {
+            self.file
+                .as_ref()
+                .is_some_and(|page| !page.dirty.load(core::sync::atomic::Ordering::Relaxed))
+        }
+        #[cfg(not(feature = "disk-shell"))]
+        {
+            false
+        }
+    }
+    fn written(&self) {
+        #[cfg(feature = "disk-shell")]
+        if let Some(page) = &self.file {
+            page.dirty
+                .store(true, core::sync::atomic::Ordering::Relaxed);
+        }
+    }
     fn allocate(source: Option<&Self>) -> AxResult<Arc<Self>> {
         let address = axalloc::global_allocator()
             .alloc_pages(1, 4096)
@@ -50,6 +83,8 @@ impl DataPage {
         }
         Arc::try_new(Self {
             physical: virt_to_phys(address.into()),
+            #[cfg(feature = "disk-shell")]
+            file: None,
         })
         .map_err(|_| AxError::NoMemory)
     }
@@ -64,7 +99,10 @@ struct Frame {
 }
 impl Frame {
     fn effective_flags(&self) -> MappingFlags {
-        if self.zero || Arc::strong_count(&self.page) > 1 {
+        if self.zero
+            || self.page.clean_file()
+            || (!self.page.shared_file() && Arc::strong_count(&self.page) > 1)
+        {
             self.flags - MappingFlags::WRITE
         } else {
             self.flags
@@ -266,6 +304,18 @@ impl UserMemory {
     pub fn try_clone_eager(&self) -> AxResult<Self> {
         let mut child = self.child_layout()?;
         for frame in &self.frames {
+            if frame.page.shared_file() {
+                child.map_frame(
+                    Frame {
+                        zero: false,
+                        page: Arc::clone(&frame.page),
+                        address: frame.address,
+                        flags: frame.flags,
+                    },
+                    frame.effective_flags(),
+                )?;
+                continue;
+            }
             // Clone the backing frame, including a resident partial heap page.
             child.map_frame(
                 Frame {
@@ -293,7 +343,11 @@ impl UserMemory {
                     address: frame.address,
                     flags: frame.flags,
                 },
-                frame.flags - MappingFlags::WRITE,
+                if frame.page.shared_file() {
+                    frame.effective_flags()
+                } else {
+                    frame.flags - MappingFlags::WRITE
+                },
             )?;
         }
         Ok(child)
@@ -301,7 +355,7 @@ impl UserMemory {
 
     pub fn commit_cow(&mut self) {
         for frame in &self.frames {
-            if frame.flags.contains(MappingFlags::WRITE) {
+            if !frame.page.shared_file() && frame.flags.contains(MappingFlags::WRITE) {
                 self.table
                     .protect(frame.address.into(), frame.flags - MappingFlags::WRITE)
                     .expect("owned page must be mapped")
@@ -329,7 +383,7 @@ impl UserMemory {
         let count = self
             .frames
             .iter()
-            .filter(|f| affected(f) && Arc::strong_count(&f.page) > 1)
+            .filter(|f| affected(f) && !f.page.shared_file() && Arc::strong_count(&f.page) > 1)
             .count();
         let mut prepared = Vec::new();
         let mut reused = 0;
@@ -337,6 +391,9 @@ impl UserMemory {
             .try_reserve_exact(count)
             .map_err(|_| AxError::NoMemory)?;
         for (index, frame) in self.frames.iter().enumerate().filter(|(_, f)| affected(f)) {
+            if frame.page.shared_file() {
+                continue;
+            }
             if Arc::strong_count(&frame.page) > 1 {
                 let page = DataPage::allocate(Some(&frame.page))?;
                 prepared.push((index, page));
@@ -363,6 +420,7 @@ impl UserMemory {
         for frame in self.frames.iter_mut().filter(|f| affected(f)) {
             // A unique final alias may be reused, but can no longer supply zeroes.
             frame.zero = false;
+            frame.page.written();
             self.table
                 .protect(frame.address.into(), frame.flags)
                 .expect("owned page must be mapped")
