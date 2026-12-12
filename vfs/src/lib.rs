@@ -466,6 +466,19 @@ pub fn check_close() -> Result<(), isize> {
     Ok(())
 }
 
+/// Report a final inode reclamation failure to this munmap without
+/// consuming an earlier exit error. The single-hart process table lock
+/// serializes this nonblocking scope with other file operations.
+#[cfg(feature = "mapped-pages")]
+pub fn release_mappings(release: impl FnOnce() -> Result<(), isize>) -> Result<(), isize> {
+    let pending = DEFERRED_IO_ERROR.swap(false, Ordering::Relaxed);
+    let result = release().and_then(|()| check_close());
+    if pending {
+        FileMapping::defer_error();
+    }
+    result
+}
+
 pub fn try_sync() -> Result<(), isize> {
     let pending = check_close();
     if let Some(root) = mounted_root() {

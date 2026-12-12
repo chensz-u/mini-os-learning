@@ -546,6 +546,43 @@ fn mapped_writeback_is_positional_and_cannot_grow_or_retarget_the_inode() {
     assert_eq!(&bytes, b"new");
 }
 
+#[cfg(feature = "mapped-pages")]
+#[test]
+fn mapped_writeback_unmap_reports_only_its_own_final_reclaim() {
+    let _serial = TEST_LOCK.lock();
+    let disk = Arc::new(MemoryDisk(Mutex::new(vec![0; BLOCKS * BLOCK_SZ])));
+    EasyFileSystem::create(disk.clone(), BLOCKS as u32, 1);
+    let device = Arc::new(WriteFault {
+        disk,
+        failed: AtomicBool::new(false),
+    });
+    try_mount(device.clone()).unwrap();
+    let mut file = open("gone", CREATE | 2).unwrap();
+    file.write(b"pinned").unwrap();
+    let pin = file.mapping().unwrap();
+    unlink("gone").unwrap();
+    drop(file);
+    check_close().unwrap();
+
+    // An earlier failed exit must survive both a rejected range and an
+    // unrelated successful unmap, even if a later final pin also fails.
+    FileMapping::defer_error();
+    assert_eq!(
+        release_mappings(|| Err(mini_abi::EINVAL)),
+        Err(mini_abi::EINVAL)
+    );
+    release_mappings(|| Ok(())).unwrap();
+    device.failed.store(true, Ordering::Relaxed);
+    let released = release_mappings(|| {
+        drop(pin);
+        Ok(())
+    });
+    device.failed.store(false, Ordering::Relaxed);
+    assert_eq!(released, Err(mini_abi::EIO));
+    assert_eq!(try_sync(), Err(mini_abi::EIO));
+    try_sync().unwrap();
+}
+
 // A complete cache mutation is visible even when device writeback fails.
 // Neither the file cursor nor unrelated mapped bytes participate in it.
 #[cfg(feature = "mapped-pages")]

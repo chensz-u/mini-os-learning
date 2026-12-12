@@ -88,14 +88,17 @@ pub(super) fn dispatch(pid: usize, frame: &TrapFrame, number: usize) -> Result<i
         }
         mini_abi::MPROTECT => p.space.protect(r.a0, r.a1, mapping_write(r.a2)?)?,
         mini_abi::MUNMAP => {
-            let result = p.space.unmap(r.a0, r.a1);
-            #[cfg(feature = "disk-shell")]
-            rearm(&mut *table);
-            result?;
+            #[cfg(not(feature = "disk-shell"))]
+            p.space.unmap(r.a0, r.a1)?;
             #[cfg(feature = "disk-shell")]
             {
-                crate::storage::prune();
-                crate::storage::check_close()?;
+                let result = crate::storage::release_mappings(|| {
+                    p.space.unmap(r.a0, r.a1)?;
+                    crate::storage::prune();
+                    Ok(())
+                });
+                rearm(&mut *table);
+                result?;
             }
         }
         _ => return Err(mini_abi::EINVAL),

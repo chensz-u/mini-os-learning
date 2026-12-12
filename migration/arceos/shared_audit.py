@@ -132,6 +132,7 @@ def verify_sync(take, fork, wait, sector, second, foreign):
     take(f'MINIOS ARCEOS disk error op=write sector={foreign} errno=-5')
     take(f'MINIOS ARCEOS exit writeback pid={child} error=-5')
     wait(child, 45)
+    take('USER sync anon-unmap=0 absent=-12 delayed=-5 retry=0')
     take(r'USER sync exit-error=-5 retry=0 observed=\[70, 68, 72, 90\]')
     take(f'USER sync joined child={child} status=45 cursor=a')
     return int(child)

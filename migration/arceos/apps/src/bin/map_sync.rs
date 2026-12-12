@@ -107,8 +107,23 @@ fn synchronize(read_fd: usize) {
     assert_eq!(status, 45);
     // A failed exit writeback has no return channel in the child. The
     // volume reports it once, and other dirty pages must not be forgotten.
-    assert_eq!(fsync(read_fd), EIO);
-    assert_eq!(fsync(read_fd), 0);
+    let anon = mmap(
+        PAGE,
+        PROT_READ | PROT_WRITE,
+        MAP_SHARED | MAP_ANONYMOUS,
+        usize::MAX,
+        0,
+    );
+    assert!(anon > 0);
+    let released = unsafe { munmap(anon as usize, PAGE) };
+    let absent = mincore(anon as usize, PAGE, &mut [0]);
+    let delayed = fsync(read_fd);
+    let retry = fsync(read_fd);
+    println!(
+        "USER sync anon-unmap={} absent={} delayed={} retry={}",
+        released, absent, delayed, retry
+    );
+    assert_eq!((released, absent, delayed, retry), (0, ENOMEM, EIO, 0));
     let probe = opened("sample", OPEN_READ_ONLY);
     let mut content = [0; 4];
     assert_eq!(read(probe, &mut content), 4);

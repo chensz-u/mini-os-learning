@@ -76,6 +76,7 @@ MINIOS ARCEOS disk error op=write sector=400 errno=-5
 MINIOS ARCEOS exit writeback pid=23 error=-5
 MINIOS ARCEOS process exit pid=23 status=45
 MINIOS ARCEOS process waited parent=21 child=23 status=45
+USER sync anon-unmap=0 absent=-12 delayed=-5 retry=0
 USER sync exit-error=-5 retry=0 observed=[70, 68, 72, 90]
 USER sync joined child=23 status=45 cursor=a"""
 REOPEN = 'USER sync reboot sample=FDHZ,CYld,Tndin! foreign=!ELF,Follow size=8198'
@@ -101,6 +102,9 @@ class SyncEvidence(unittest.TestCase):
                         SYNC.replace('op=write sector=464', 'op=read sector=464'),
                         SYNC.replace('checkpoint child=23', 'checkpoint child=21'),
                         SYNC.replace('observed=[70, 68, 72, 90]', 'observed=[70, 68, 72, 70]'),
+                        SYNC.replace('anon-unmap=0', 'anon-unmap=-5'),
+                        SYNC.replace('absent=-12', 'absent=0'),
+                        SYNC.replace('delayed=-5', 'delayed=0'),
                         SYNC.replace('writeback pid=23', 'writeback pid=21'),
                         SYNC.replace('retry=0', 'retry=-5'), SYNC.replace('cursor=a', 'cursor=b'),
                         SYNC + '\n' + rows[-1], '\n'.join(rows[:6] + [rows[7], rows[6]] + rows[8:]),
