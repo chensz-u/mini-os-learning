@@ -2,10 +2,10 @@
 
 在 RISC-V 上运行自己的用户态 Shell，从一条命令追到进程、页表和磁盘。MiniOS 用 Rust 编写，目标平台是单核 QEMU `virt`。同一套用户程序可以在两个内核上运行。
 
-- **想看现在的系统**，从 [ArceOS 版](migration/arceos/README.md) 开始。ArceOS 提供启动、页表、调度和驱动。MiniOS 在上面实现用户进程、系统调用、COW、按需堆、管道和文件系统接入。
+- **想看现在的系统**，从 [ArceOS 版](migration/arceos/README.md) 开始。ArceOS 提供启动、页表、调度和驱动。MiniOS 在上面实现用户进程、系统调用、COW、按需堆、私有映射、管道和文件系统接入。
 - **想从零读懂内核**，从[中文教程](docs/index.md)开始。课程有 22 章、20 项实验。前 19 项围绕原教学内核和共享组件，最后一项用 ArceOS 的[真实重启记录](labs/L20/README.md)练习日志恢复。
 
-[架构与源码导航](docs/architecture.md) · [原内核命令手册](docs/teaching-kernel.md) · [磁盘恢复原理](docs/design/storage-journal.md) · [本轮验证记录](docs/iterations/2026-12-12-storage-journal.md)
+[架构与源码导航](docs/architecture.md) · [原内核命令手册](docs/teaching-kernel.md) · [磁盘恢复原理](docs/design/storage-journal.md) · [私有映射](docs/design/mmap.md) · [映射验证记录](docs/iterations/2026-12-12-private-mappings.md) · [日志盘验证记录](docs/iterations/2026-12-12-storage-journal.md)
 
 ## 🚀 启动 ArceOS 版
 
@@ -24,8 +24,11 @@ sum 19 23 | upper | wc
 cowdemo
 heapdemo
 vmstat
+vmstat map
 shutdown
 ```
+
+在 `vmstat map` 的输出里，`resident=0/1/0/1` 依次表示刚映射、首次读取、丢弃私有页和再次读取时的驻留状态。写入的 255 会在丢弃后恢复为 0。
 
 `setup.sh` 使用独立缓存安装 `nightly-2025-05-20`。构建时会对固定的 ArceOS v0.2.0 子模块应用[已记录的补丁](migration/arceos/patches/arceos.patch)。看到子模块有改动时，先查[构建说明](migration/arceos/README.md)，保留自己的修改。
 
@@ -44,11 +47,13 @@ shutdown
 mkdir lesson
 cd lesson
 sum 19 23 > note
+vmstat map note
+cat --map note | wc
 cat note
 shutdown
 ```
 
-再次运行 `make arceos-journal`，输入 `cat /lesson/note`，应读到 `sum=42`。用 `df` 查看空闲块和文件配额。已有磁盘保留盘上的应用，编译不会自动替换它们。更新程序或从旧盘导入前，请关机并备份，按[磁盘操作说明](docs/design/storage-journal.md)执行。
+`vmstat map note` 在私有页里改写首字节。`wc` 仍应报告 `bytes=7 lines=1`，`cat` 仍应打印 `sum=42`。再次运行 `make arceos-journal`，输入 `cat /lesson/note`，应读到 `sum=42`。用 `df` 查看空闲块和文件配额。已有磁盘保留盘上的应用，编译不会自动替换它们。更新程序或从旧盘导入前，请关机并备份，按[磁盘操作说明](docs/design/storage-journal.md)执行。
 
 日志盘在 32 MiB 文件系统前增加 2 MiB 日志区。恢复以单次文件系统修改为单位，一整条 Shell 命令可能包含多次修改。普通 32 MiB 盘仍需正常关机。
 
@@ -82,7 +87,7 @@ flowchart TB
 | --- | --- |
 | `make arceos-host-test` | 迁移验收器和 Rust 格式 |
 | `make arceos-recovery` | 临时盘上 14 次启动，含提交和重放中断、损坏拒绝、孤儿回收与写入失败后的重启 |
-| `make arceos-test` | 8 组 ArceOS 检查，含内存、Shell、磁盘、升级和 I/O |
+| `make arceos-test` | 9 组 ArceOS 检查，含 COW 与 eager 两种 fork 下的映射、Shell、磁盘、升级和 I/O |
 | `make host-test fmt docs` | 共享组件、原内核宿主测试、格式与文档链接 |
 | `make test` | 原教学内核 T01—T41 和 P01，共 42 个场景、46 次启动 |
 
