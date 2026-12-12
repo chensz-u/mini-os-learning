@@ -14,6 +14,9 @@ on:
       - "vfs/**"
       - "Cargo.lock"
       - "scripts/build.py"
+      - "scripts/fs_image.py"
+      - "Cargo.toml"
+      - "Makefile"
   push:
     branches: [main]
     paths:
@@ -29,6 +32,9 @@ on:
       - "vfs/**"
       - "Cargo.lock"
       - "scripts/build.py"
+      - "scripts/fs_image.py"
+      - "Cargo.toml"
+      - "Makefile"
   workflow_dispatch:
 permissions:
   contents: read
@@ -39,6 +45,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          # disk_upgrade.py builds the pinned v0.4.1 ancestor in a private clone.
+          fetch-depth: 0
           submodules: true
           persist-credentials: false
       - name: Use crates.io on the hosted runner
@@ -47,55 +55,12 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y qemu-system-misc binutils-riscv64-linux-gnu
+          rustup toolchain install 1.85.0 --profile minimal --target riscv64gc-unknown-none-elf
           bash migration/arceos/setup.sh
-      - name: Host checks
-        run: |
-          python3 -m unittest discover -s migration/arceos -p 'test_*.py'
-          bash migration/arceos/env.sh cargo fmt --manifest-path migration/arceos/Cargo.toml -- --check
-          bash migration/arceos/env.sh cargo fmt --manifest-path migration/arceos/rust-user/Cargo.toml -- --check
-      - name: Boot default COW, COW allocation audit and eager allocation audit
-        run: |
-          run_case() {
-            name=$1
-            shift
-            status=0
-            python3 migration/arceos/check.py "$@" || status=$?
-            mkdir -p "build/arceos-ci/$name"
-            for path in build/arceos/*.log build/arceos/*result.json; do
-              if test -f "$path"; then mv "$path" "build/arceos-ci/$name/"; fi
-            done
-            return "$status"
-          }
-          run_case cow
-          run_case cow-audit --allocation-audit
-          run_case eager-audit --allocation-audit --eager-fork
-      - name: Drive the original user Shell over QEMU serial
-        run: |
-          status=0
-          python3 migration/arceos/shell.py --check || status=$?
-          mkdir -p build/arceos-ci/shell
-          for path in build/arceos/shell-*.log build/arceos/shell-result.json; do
-            if test -f "$path"; then mv "$path" build/arceos-ci/shell/; fi
-          done
-          exit "$status"
-      - name: Verify creation, clean reboot and disk-space recovery
-        run: |
-          status=0
-          python3 migration/arceos/disk_shell.py --check || status=$?
-          mkdir -p build/arceos-ci/disk
-          for path in build/arceos/disk-shell-*.log build/arceos/disk-shell-result.json; do
-            if test -f "$path"; then mv "$path" build/arceos-ci/disk/; fi
-          done
-          exit "$status"
-      - name: Verify original fd and pipe lifecycle programs on ArceOS
-        run: |
-          status=0
-          python3 migration/arceos/io_audit.py || status=$?
-          mkdir -p build/arceos-ci/io
-          for path in build/arceos/io-audit-*.log build/arceos/io-audit-*-result.json; do
-            if test -f "$path"; then mv "$path" build/arceos-ci/io/; fi
-          done
-          exit "$status"
+      - name: Host checks and formatting
+        run: make arceos-host-test
+      - name: User processes, Shell, disk recovery, v0.4.1 upgrade and I/O
+        run: make arceos-test
       - uses: actions/upload-artifact@v4
         if: always()
         with:

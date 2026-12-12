@@ -44,3 +44,22 @@ fs-image:
 fs-update:
 	$(PYTHON) scripts/build.py shell
 	$(PYTHON) scripts/fs_image.py --apps build/fs-apps --update
+
+# ArceOS uses its own pinned toolchain. Keep the original default target and
+# course commands above so every lesson remains runnable.
+ARCEOS := migration/arceos
+.PHONY: arceos arceos-disk arceos-journal arceos-host-test arceos-test arceos-recovery
+arceos:
+	$(PYTHON) $(ARCEOS)/shell.py
+arceos-disk:
+	$(PYTHON) $(ARCEOS)/disk_shell.py
+arceos-journal:
+	$(PYTHON) $(ARCEOS)/journal_shell.py
+arceos-host-test:
+	$(PYTHON) -m unittest discover -s $(ARCEOS) -p 'test_*.py'
+	bash $(ARCEOS)/env.sh cargo fmt --manifest-path $(ARCEOS)/Cargo.toml -- --check
+	bash $(ARCEOS)/env.sh cargo fmt --manifest-path $(ARCEOS)/rust-user/Cargo.toml -- --check
+arceos-recovery:
+	$(PYTHON) $(ARCEOS)/journal_shell.py --check
+arceos-test:
+	PYTHON="$(PYTHON)" bash $(ARCEOS)/verify.sh
