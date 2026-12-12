@@ -545,3 +545,67 @@ fn mapped_writeback_is_positional_and_cannot_grow_or_retarget_the_inode() {
     new.mapping().unwrap().read_at(0, &mut bytes).unwrap();
     assert_eq!(&bytes, b"new");
 }
+
+// A complete cache mutation is visible even when device writeback fails.
+// Neither the file cursor nor unrelated mapped bytes participate in it.
+#[cfg(feature = "mapped-pages")]
+#[test]
+fn mapped_writeback_failure_keeps_cached_prefix_and_cursor_in_agreement() {
+    struct Resident(Mutex<[u8; 4]>);
+    impl MappedPages for Resident {
+        fn overlay(&self, offset: usize, dst: &mut [u8]) {
+            dst.copy_from_slice(&self.0.lock()[offset..offset + dst.len()]);
+        }
+
+        fn update(&self, offset: usize, bytes: &[u8], _old_size: usize) {
+            self.0.lock()[offset..offset + bytes.len()].copy_from_slice(bytes);
+        }
+    }
+
+    let _serial = TEST_LOCK.lock();
+    let raw = Arc::new(MemoryDisk(Mutex::new(vec![0; BLOCKS * BLOCK_SZ])));
+    EasyFileSystem::create(raw.clone(), BLOCKS as u32, 1);
+    let device = Arc::new(WriteFault {
+        disk: raw.clone(),
+        failed: AtomicBool::new(false),
+    });
+    try_mount(device.clone()).unwrap();
+    open("data", CREATE | 2).unwrap().write(b"abc").unwrap();
+    let mut file = open("data", 2).unwrap();
+    let pin = file.mapping().unwrap();
+    // The last byte is outside EOF. The middle byte was dirtied by the VM.
+    let pages: Arc<dyn MappedPages> = Arc::new(Resident(Mutex::new(*b"aMc!")));
+    pin.attach(&pages);
+    let mut buf = [0; 4];
+    device.failed.store(true, Ordering::Relaxed);
+    let result = file.write(b"X");
+    device.failed.store(false, Ordering::Relaxed);
+    assert_eq!(result, Err(mini_abi::EIO));
+    assert_eq!(file.offset, 0);
+    assert_eq!(pin.0.inode.try_read_at(0, &mut buf), Ok(3));
+    assert_eq!(&buf[..3], b"Xbc");
+    assert_eq!(pin.read_at(0, &mut buf), Ok(3));
+    assert_eq!(&buf[..3], b"XMc");
+    let mut append = open("data", 2 | APPEND).unwrap();
+    device.failed.store(true, Ordering::Relaxed);
+    let result = append.write(b"Y");
+    device.failed.store(false, Ordering::Relaxed);
+    assert_eq!(result, Err(mini_abi::EIO));
+    assert_eq!(append.offset, 0);
+    assert_eq!(file.read(&mut buf), Ok(4));
+    assert_eq!(&buf, b"XMcY");
+    try_sync().unwrap();
+    drop((pages, pin, append, file));
+    try_mount(Arc::new(ReadOnlyDisk(raw))).unwrap();
+    let mut check = open("data", 0).unwrap();
+    assert_eq!(check.read(&mut buf), Ok(4));
+    // The mock mapping has no automatic writeback. Only X and Y came from fd writes.
+    assert_eq!(&buf, b"XbcY");
+    // Rejecting a mutation before it starts must never publish a new byte.
+    assert_eq!(
+        check.object.inode.try_write_at_with(0, b"!", |_| {
+            panic!("read-only write reached the page cache")
+        }),
+        Err(FsError::ReadOnly)
+    );
+}

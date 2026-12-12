@@ -483,7 +483,7 @@ static REGISTRY: Mutex<[Option<Weak<FileObject>>; 128]> = Mutex::new([const { No
 #[cfg(feature = "file-probe")]
 static RECLAIMS: AtomicUsize = AtomicUsize::new(0);
 /// The VM owns the resident pages. VFS only borrows the cache while copying
-/// a completed read or reflecting a successful positional write.
+/// a completed read or reflecting bytes accepted by the block cache.
 #[cfg(feature = "mapped-pages")]
 pub trait MappedPages: core::any::Any + Send + Sync {
     fn overlay(&self, offset: usize, bytes: &mut [u8]);
@@ -895,15 +895,18 @@ impl OpenFile {
                 return Err(mini_abi::ENOSPC);
             }
         }
+        // The block cache can accept data before the device reports EIO.
+        // Reflect that prefix without advancing the cursor on a failed call.
         let size = self
             .object
             .inode
-            .try_write_at(start, bytes)
+            .try_write_at_with(start, bytes, |_written| {
+                #[cfg(feature = "mapped-pages")]
+                if let Some(cache) = self.object.cache() {
+                    cache.update(start, &bytes[.._written], old_size);
+                }
+            })
             .map_err(errno)?;
-        #[cfg(feature = "mapped-pages")]
-        if let Some(cache) = self.object.cache() {
-            cache.update(start, &bytes[..size], old_size);
-        }
         self.offset = start + size;
         Ok(size)
     }
