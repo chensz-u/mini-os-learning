@@ -90,7 +90,18 @@ def relay():
     return '\n'.join(rows) + '\n'
 
 
-OK = BEGIN + EXCHANGE + REPLACE + WORDS + relay() + END
+ORPHAN = """MINIOS ARCEOS process fork parent=17 child=61 mode=cow
+MINIOS ARCEOS process fork parent=61 child=62 mode=cow
+USER ipc owner=61 blocked=62 address=0x712000
+MINIOS ARCEOS user fault pid=61 access=write address=0x712000 status=-11
+MINIOS ARCEOS process exit pid=61 status=-11
+USER ipc orphan=62 parent=0 wait=-32 cold=1 value=77
+MINIOS ARCEOS process exit pid=62 status=65
+MINIOS ARCEOS process orphan-reaped pid=62 status=65
+MINIOS ARCEOS process waited parent=17 child=61 status=-11
+USER ipc fault-detach tasks=1 pages=512 heap=8500 data=17 tables=4
+"""
+OK = BEGIN + EXCHANGE + REPLACE + WORDS + relay() + ORPHAN + END
 
 
 class IpcEvidence(unittest.TestCase):
@@ -98,6 +109,19 @@ class IpcEvidence(unittest.TestCase):
         self.assertEqual(verify_ipc(OK)['baseline'], (18, 4))
         self.assertEqual(verify_ipc(OK.replace('mode=cow', 'mode=eager').replace('reused=1', 'reused=0'),
                                     'eager')['mode'], 'eager')
+
+    def test_wait_during_orphan_collection(self):
+        rows = ORPHAN.splitlines(keepends=True)
+        rows[7], rows[8] = rows[8], rows[7]
+        self.assertEqual(verify_ipc(OK.replace(ORPHAN, ''.join(rows)))['children'], 29)
+
+    def test_orphan_after_last_writer_fault(self):
+        for old, new in [('blocked=62', 'blocked=17'), ('write address=0x712000', 'write address=0x710000'),
+                         ('orphan=62', 'orphan=61'), ('parent=0 wait=-32', 'parent=61 wait=-32'),
+                         ('wait=-32', 'wait=0'), ('cold=1', 'cold=0'), ('value=77', 'value=0'),
+                         ('orphan-reaped pid=62', 'orphan-reaped pid=61'), ('heap=8500', 'heap=8800')]:
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                verify_ipc(OK.replace(ORPHAN, ORPHAN.replace(old, new, 1)))
 
     def test_bad_retirement(self):
         for old, new in [('18/18', '18/19'), ('4/4', '4/5'), ('4/4', '5/5'),

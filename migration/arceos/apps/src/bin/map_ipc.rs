@@ -490,6 +490,57 @@ fn word_detach() {
     println!("USER ipc word detached={} exited=-32", child);
 }
 
+// Only the middle process and its child own the page. The supervisor
+// must not keep an extra mapping alive or consume the orphan's exit.
+fn fault_detach() {
+    let owner = fork();
+    if owner == 0 {
+        let key = map(1, SHARED);
+        let child = fork();
+        if child == 0 {
+            let result = wait_word(key, 0);
+            assert_eq!(result, EPIPE);
+            let pid = getpid() as usize;
+            let (info, n) = tasks();
+            let me = info[..n].iter().find(|p| p.pid == pid).unwrap();
+            assert_eq!(me.parent, 0);
+            residency(key, [0]);
+            let value = unsafe { word(key) }.load(core::sync::atomic::Ordering::Acquire);
+            assert_eq!(value, 77);
+            println!(
+                "USER ipc orphan={} parent={} wait={} cold=1 value={}",
+                pid, me.parent, result, value
+            );
+            exit(65);
+        }
+        assert!(child > 0);
+        blocked(child as usize);
+        // Publish data but never notify. The write fault below is the
+        // only way to lose the last peer while this reader is asleep.
+        unsafe { word(key) }.store(77, core::sync::atomic::Ordering::Release);
+        assert_eq!(unsafe { mprotect(key, PAGE, PROT_READ) }, 0);
+        println!(
+            "USER ipc owner={} blocked={} address={:#x}",
+            getpid(),
+            child,
+            key
+        );
+        store(key, 0);
+        panic!("read-only store returned");
+    }
+    assert!(owner > 0);
+    zombie(owner as usize);
+    for _ in 0..4096 {
+        if tasks().1 == 2 {
+            wait(owner as usize, -11);
+            assert_eq!(tasks().1, 1);
+            return;
+        }
+        yield_now();
+    }
+    panic!("orphan still present after writer fault")
+}
+
 fn memory() -> (usize, usize, usize, usize) {
     let mut info = MemoryInfo::default();
     assert_eq!(syscall(MEMINFO, [&mut info as *mut _ as usize, 0, 0]), 0);
@@ -538,5 +589,21 @@ pub extern "C" fn main(argc: usize, argv: usize) -> i32 {
         );
         assert_eq!(after, base);
     }
+    fault_detach();
+    // The task slot can disappear just before the collector drops the
+    // last task reference. Allow it to finish, with the same exact baseline.
+    let mut after = memory();
+    for _ in 0..4096 {
+        if after == base {
+            break;
+        }
+        yield_now();
+        after = memory();
+    }
+    println!(
+        "USER ipc fault-detach tasks=1 pages={} heap={} data={} tables={}",
+        after.0, after.1, after.2, after.3
+    );
+    assert_eq!(after, base);
     0
 }

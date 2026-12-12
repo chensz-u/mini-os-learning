@@ -116,6 +116,23 @@ def verify_ipc(text, mode='cow'):
             stable = resources
         elif resources != stable:
             raise ValueError(f'IPC leak in round {i}: {resources} vs {stable}')
+    owner = fork()
+    orphan = fork(owner)
+    address, = take(fr'USER ipc owner={owner} blocked={orphan} address=(0x[0-9a-f]+)')
+    take(f'MINIOS ARCEOS user fault pid={owner} access=write address={address} status=-11')
+    take(f'MINIOS ARCEOS process exit pid={owner} status=-11')
+    take(f'USER ipc orphan={orphan} parent=0 wait=-32 cold=1 value=77')
+    take(f'MINIOS ARCEOS process exit pid={orphan} status=65')
+    # The collector drops the table lock after removing the orphan, before
+    # logging it. The supervisor can reap the owner in that interval.
+    if {next(events, None), next(events, None)} != {
+        f'MINIOS ARCEOS process orphan-reaped pid={orphan} status=65',
+        f'MINIOS ARCEOS process waited parent={parent} child={owner} status=-11',
+    }:
+        raise ValueError('missing or mismatched orphan and owner cleanup')
+    final = take(r'USER ipc fault-detach tasks=1 pages=(\d+) heap=(\d+) data=(\d+) tables=(\d+)')
+    if tuple(map(int, final)) != stable:
+        raise ValueError('orphan cleanup changed resources')
     take(f'MINIOS ARCEOS process exit pid={parent} status=0')
     take('MINIOS ARCEOS io-init stopped status=0')
     if next(events, None) is not None:
