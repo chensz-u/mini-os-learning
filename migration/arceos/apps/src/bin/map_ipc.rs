@@ -399,6 +399,7 @@ fn word_contract() {
         let child = fork();
         if child == 0 {
             assert_eq!(unsafe { mprotect(start + PAGE, PAGE, PROT_READ) }, 0);
+            assert_eq!(wait_word(key - PAGE, 0), 0);
             assert_eq!(wait_word(key, 0), 0);
             residency(start, [0; 3]);
             assert_eq!(
@@ -412,12 +413,19 @@ fn word_contract() {
         *pid = child as usize;
         blocked(*pid);
     }
+    // Both slots re-register on a different page in the same object.
+    assert_eq!(wake_word(key, 2), 0);
+    let batch = wake_word(key - PAGE, 2);
+    assert_eq!(batch, 2);
+    for pid in readers {
+        blocked(pid);
+    }
     assert_eq!(wake_word(key + 4, 2), 0);
     assert_eq!(wake_word(key - PAGE, 2), 0);
     unsafe { word(key) }.store(0x80000007, core::sync::atomic::Ordering::Release);
     println!(
-        "USER ipc word blocked={},{} neighbors=0 value=2147483655",
-        readers[0], readers[1]
+        "USER ipc word blocked={},{} batch={} neighbors=0 value=2147483655",
+        readers[0], readers[1], batch
     );
     assert_eq!(wake_word(key, 1), 1);
     // Observe the actual scheduler state before waitpid can yield. A broadcast

@@ -52,7 +52,7 @@ WORDS = """USER ipc compare mismatch=-11
 USER ipc word invalid=6 missing=-14 alone=-32 early=0 cold=3
 MINIOS ARCEOS process fork parent=17 child=27 mode=cow
 MINIOS ARCEOS process fork parent=17 child=28 mode=cow
-USER ipc word blocked=27,28 neighbors=0 value=2147483655
+USER ipc word blocked=27,28 batch=2 neighbors=0 value=2147483655
 MINIOS ARCEOS process exit pid=28 status=61
 MINIOS ARCEOS process waited parent=17 child=28 status=61
 USER ipc word first=28 pending=27 count=1 still-blocked=1
@@ -119,7 +119,7 @@ class IpcEvidence(unittest.TestCase):
                 verify_ipc(OK.replace(old, new, 1))
 
     def test_word_peer_identity_and_wake_limit(self):
-        for old, new in [('neighbors=0', 'neighbors=1'), ('blocked=27,28', 'blocked=27,27'),
+        for old, new in [('neighbors=0', 'neighbors=1'), ('batch=2', 'batch=1'), ('blocked=27,28', 'blocked=27,27'),
                          ('pending=27', 'pending=28'), ('count=1', 'count=2'), ('still-blocked=1', 'still-blocked=0'),
                          ('mismatch=-11', 'mismatch=0'), ('unmapped=-32', 'unmapped=0'),
                          ('replacement=0', 'replacement=1'), ('exited=-32', 'exited=0'),

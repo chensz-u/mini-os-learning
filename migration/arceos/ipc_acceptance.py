@@ -80,7 +80,7 @@ def verify_ipc(text, mode='cow'):
     take('USER ipc compare mismatch=-11')
     take('USER ipc word invalid=6 missing=-14 alone=-32 early=0 cold=3')
     readers = [fork(), fork()]
-    take(f'USER ipc word blocked={readers[0]},{readers[1]} neighbors=0 value=2147483655')
+    take(f'USER ipc word blocked={readers[0]},{readers[1]} batch=2 neighbors=0 value=2147483655')
     first, = take(r'MINIOS ARCEOS process exit pid=([1-9]\d*) status=61')
     if first not in readers:
         raise ValueError('word wake returned an unrelated process')
