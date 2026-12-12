@@ -122,13 +122,18 @@ impl Journal {
     /// Validate the volume and replay a complete commit before opening easy-fs.
     /// The caller checks physical geometry. Opening never formats a device.
     pub fn open(raw: Arc<dyn BlockDevice>) -> Result<Self, FsError> {
+        let read_only = raw.read_only();
         let mut staged = Vec::new();
-        staged
-            .try_reserve_exact(MAX_RECORDS)
-            .map_err(|_| FsError::NoMemory)?;
+        // A read-only mount rejects pending commits and never stages writes.
+        // Writable mounts reserve before the first filesystem mutation.
+        if !read_only {
+            staged
+                .try_reserve_exact(MAX_RECORDS)
+                .map_err(|_| FsError::NoMemory)?;
+        }
         Self::load(
             |id, out| raw.try_read_block(id, out),
-            raw.read_only(),
+            read_only,
             &mut staged,
         )?;
         let replayed = staged.len();
@@ -172,7 +177,7 @@ impl Journal {
         if reject_pending {
             return Err(FsError::ReadOnly);
         }
-        // On a live mount the buffer already holds MAX_RECORDS capacity.
+        // On a writable mount the buffer already holds MAX_RECORDS capacity.
         staged
             .try_reserve_exact(count)
             .map_err(|_| FsError::NoMemory)?;
@@ -310,5 +315,36 @@ impl BlockDevice for Journal {
             return Err(FsError::ReadOnly);
         }
         self.state.lock().stage(HOME + id, data)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct ReadOnlyVolume;
+    impl BlockDevice for ReadOnlyVolume {
+        fn read_only(&self) -> bool {
+            true
+        }
+        fn read_block(&self, id: usize, out: &mut [u8]) {
+            match id {
+                0 => out.copy_from_slice(&empty_control()),
+                1 => out.fill(0),
+                _ => panic!("unexpected data read during mount"),
+            }
+        }
+        fn write_block(&self, _: usize, _: &[u8]) {
+            panic!("write on a read-only volume")
+        }
+    }
+
+    #[test]
+    fn read_only_mount_needs_no_transaction_storage() {
+        let journal = Journal::open(Arc::new(ReadOnlyVolume)).unwrap();
+        assert_eq!(journal.set_orphan(7, true), Err(FsError::ReadOnly));
+        assert_eq!(journal.try_write_block(1, &CLEAN), Err(FsError::ReadOnly));
+        journal.commit().unwrap();
+        assert_eq!(journal.state.lock().staged.capacity(), 0);
     }
 }
