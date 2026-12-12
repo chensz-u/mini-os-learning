@@ -6,7 +6,8 @@ from disk_device import error_rule
 BOOT = 'MINIOS ARCEOS process launch case=io-init pid=21'
 END = 'MINIOS ARCEOS process exit pid=21 status=0\nMINIOS ARCEOS io-init stopped status=0'
 REBOOT = 'USER shared reboot first=ZQDEU middle=Y tail=XK size=8198 padding=0'
-WRITE = """USER shared alias value=A private=P readonly=-13 truncate=-16 gap=-12
+WRITE = """USER shared anonymous zero=0 file-fd=-22 msync=-22 mixed=-22 file-word=-22
+USER shared alias value=A private=P readonly=-13 truncate=-16 gap=-12
 MINIOS ARCEOS disk error op=write sector=456 errno=-5
 USER shared sync failure=-5 retry=0 value=A
 USER shared cursor=Q fd-to-map=Q size=8198
@@ -46,6 +47,7 @@ class SharedEvidence(unittest.TestCase):
         for changed in [WRITE.replace('retry=0', 'retry=-5'), WRITE.replace('seen=Z', 'seen=A'),
                         WRITE.replace('pid=23 seen=', 'pid=26 seen='), WRITE.replace('mode=cow', 'mode=eager'),
                         WRITE.replace('new_root=0xa000', 'new_root=0x9000'),
+                        WRITE.replace('mixed=-22', 'mixed=0'), WRITE.replace('file-word=-22', 'file-word=1'),
                         WRITE.replace('after=[7, 28', 'after=[7, 60'),
                         WRITE.replace('24, 3', '25, 3', 1), WRITE.replace('round=4', 'round=5'),
                         WRITE.replace('op=write', 'op=read'), WRITE.replace('456', '457'),

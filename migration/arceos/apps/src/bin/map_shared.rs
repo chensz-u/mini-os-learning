@@ -38,10 +38,19 @@ fn check_ro_and_cursor(ro: usize, fd: usize, a: usize, b: usize) {
     assert_eq!(mmap(PAGE, PROT_READ, MAP_SHARED, wo, 0), EBADF);
     assert_eq!(close(wo), 0);
     assert_eq!(open("sample", OPEN_WRITE_ONLY | OPEN_TRUNCATE), EBUSY);
-    assert_eq!(
-        mmap(PAGE, RW, MAP_SHARED | MAP_ANONYMOUS, usize::MAX, 0),
-        EINVAL
-    );
+    let flags = MAP_SHARED | MAP_ANONYMOUS;
+    assert_eq!(mmap(PAGE, RW, flags, fd, 0), EINVAL);
+    let anon = mmap(PAGE, RW, flags, usize::MAX, 0);
+    assert!(anon > 0);
+    let anon = anon as usize;
+    assert_eq!(anon + PAGE, a);
+    assert_eq!(get(anon), 0);
+    assert_eq!(msync(anon, PAGE), EINVAL);
+    assert_eq!(msync(anon, PAGE * 2), EINVAL);
+    assert_eq!(wait_word(a, 0), EINVAL);
+    assert_eq!(wake_word(a, 1), EINVAL);
+    release(anon, PAGE);
+    println!("USER shared anonymous zero=0 file-fd=-22 msync=-22 mixed=-22 file-word=-22");
     assert_eq!(msync(a + 1, PAGE), EINVAL);
     assert_eq!(msync(a, 0), EINVAL);
     assert_eq!(syscall(MSYNC, [a, PAGE, 0]), EINVAL);

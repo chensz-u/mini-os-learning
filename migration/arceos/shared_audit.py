@@ -63,6 +63,7 @@ def verify(text, phase, mode, sector, *, second=None, foreign=None):
         else:
             take('USER sync reboot sample=FDHZ,CYld,Tndin! foreign=!ELF,Follow size=8198')
     elif write:
+        take('USER shared anonymous zero=0 file-fd=-22 msync=-22 mixed=-22 file-word=-22')
         take('USER shared alias value=A private=P readonly=-13 truncate=-16 gap=-12')
         take(f'MINIOS ARCEOS disk error op=write sector={sector} errno=-5')
         take('USER shared sync failure=-5 retry=0 value=A')
