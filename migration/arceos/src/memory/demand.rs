@@ -61,6 +61,7 @@ impl UserMemory {
             if write {
                 frame.page.written();
             }
+            self.publish_anonymous(&frame);
             self.frames.push(frame);
             self.committed_write(0, 0, 1);
             return Ok(0);
@@ -80,14 +81,15 @@ impl UserMemory {
             let actual = self.table.query(va.into()).expect("owned user leaf").1;
             let flags = if writable { frame.flags } else { actual };
             let page = if writable
-                && !frame.page.shared_file()
+                && !frame.page.shared_mapping()
                 && Arc::strong_count(&frame.page) > 1
             {
                 let page = DataPage::allocate(Some(&frame.page))?;
                 copied += 1;
                 page
             } else {
-                if writable && !frame.page.shared_file() && !actual.contains(MappingFlags::WRITE) {
+                if writable && !frame.page.shared_mapping() && !actual.contains(MappingFlags::WRITE)
+                {
                     reused += 1;
                 }
                 Arc::clone(&frame.page)
@@ -124,6 +126,11 @@ impl UserMemory {
                     frame.page.written();
                 }
             }
+        }
+        // All fallible preparation has finished. Only the appended leaves
+        // can establish new anonymous backing pages.
+        for frame in &next.frames[self.frames.len()..] {
+            self.publish_anonymous(frame);
         }
         next.regions = core::mem::take(&mut self.regions);
         core::mem::swap(self, &mut next);

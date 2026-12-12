@@ -118,6 +118,18 @@ def verify_cow(rows, audit, fork_mode="cow"):
             for nth in range(1, count+1):
                 if take(rf'mmap rollback op=cross kind={kind} nth={nth} triggered=true error=-12 root=same refs=same retry=mapped parent=old pages=([0-9]+) heap=([0-9]+)').groups() != baseline:
                     raise AssertionError('mapping transaction leaked')
+        # The pinned allocator reports physical page attempts separately from
+        # metadata. Every measured attempt has its own rollback and retry.
+        for op, kind, count in (
+            ('reserve', 2, 3), ('inherit', 1, 3), ('inherit', 2, 2),
+            ('cross', 1, 6), ('cross', 2, 3), ('neighbor', 1, 1), ('neighbor', 2, 2),
+        ):
+            take(rf'mmap shared-profile op={op} kind={kind} attempts={count}')
+            for nth in range(1, count + 1):
+                result = take(rf'mmap shared-rollback op={op} kind={kind} nth={nth} triggered=true '
+                              r'error=-12 root=same pins=same retry=ok pages=([0-9]+) heap=([0-9]+)')
+                if result.groups() != baseline:
+                    raise AssertionError('shared anonymous rollback leaked')
         for kind, count in ((1, 1), (2, 2)):
             for nth in range(1,count+1):
                 if take(rf'heap neighbor kind={kind} nth={nth} triggered=true error=-12 root=same retry=x pages=([0-9]+) heap=([0-9]+)').groups() != baseline:

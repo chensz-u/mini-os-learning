@@ -1,4 +1,4 @@
-//! Target-only allocation checks for private mapping metadata and live pages.
+//! Target-only allocation checks for mapping metadata and live pages.
 use super::{Backing, UserMemory};
 use crate::userspace::resources;
 use axerrno::AxError;
@@ -141,6 +141,129 @@ fn cross(kind: usize, nth: usize) -> usize {
     attempts
 }
 
+// Use the same allocation wrappers and page tables as a user fault. Keep
+// neighboring mappings alive when checking that a failed fork left no pins.
+fn shared_attempt(op: &str, kind: usize, nth: usize) -> usize {
+    let mut parent = empty();
+    let start = if op == "neighbor" {
+        super::heap::LIMIT - 3 * PAGE
+    } else {
+        CROSS & !(PAGE - 1)
+    };
+    let span = super::heap::LIMIT - start;
+    if op != "reserve" {
+        assert_eq!(parent.map_shared_anon(span, true), Ok(start));
+    }
+    if op == "inherit" || op == "neighbor" {
+        parent.write_user(start.into(), b"A").unwrap();
+    }
+    let mut child = if op == "cross" {
+        Some(parent.try_clone().unwrap())
+    } else {
+        None
+    };
+    let space = child.as_mut().unwrap_or(&mut parent);
+    let snapshot = space.snapshot();
+    let root = space.page_table_root();
+    let layout = (
+        space.heap_limit(),
+        space.regions.len(),
+        space.vm_info().process_lazy,
+    );
+    let frames = super::live_frames();
+    let before = resources();
+    let attempt = |space: &mut UserMemory| -> Result<(), isize> {
+        match op {
+            "reserve" => space.map_shared_anon(span, true).map(|_| ()),
+            "inherit" => space.try_clone().map(drop).map_err(super::memory_error),
+            "cross" => space
+                .write_user(CROSS.into(), b"shared")
+                .map_err(super::memory_error),
+            "neighbor" => space
+                .write_user((start + PAGE).into(), b"B")
+                .map_err(super::memory_error),
+            _ => unreachable!(),
+        }
+    };
+    axalloc::failure::arm(kind, nth, owner);
+    let result = attempt(space);
+    let (attempts, triggered) = axalloc::failure::finish();
+    if nth == usize::MAX {
+        assert!(!triggered && attempts != 0);
+        result.unwrap();
+        return attempts;
+    }
+    assert_eq!((attempts, triggered), (nth, true));
+    assert_eq!(result, Err(ENOMEM));
+    assert_eq!(resources(), before);
+    assert_eq!(super::live_frames(), frames);
+    assert_eq!(space.page_table_root(), root);
+    assert!(space.matches_snapshot(&snapshot));
+    assert_eq!(
+        (
+            space.heap_limit(),
+            space.regions.len(),
+            space.vm_info().process_lazy
+        ),
+        layout
+    );
+    if op == "cross" {
+        assert!(space.is_lazy(CROSS) && space.is_lazy(CROSS + 3));
+    }
+    attempt(space).unwrap();
+    match op {
+        "reserve" => {
+            assert!(parent.is_lazy(start));
+            assert_eq!(layout.0 - parent.heap_limit(), span);
+            assert_eq!(super::live_frames(), frames);
+        }
+        "inherit" => {
+            let owned = super::live_frames().0;
+            parent.unmap(start, PAGE).unwrap();
+            // A leaked child range would still pin this page even though
+            // neither fork attempt produced a surviving child address space.
+            assert_eq!(super::live_frames().0 + 1, owned);
+            assert!(parent.is_lazy(start + PAGE));
+        }
+        "cross" => {
+            drop(child);
+            assert!(parent.is_lazy(CROSS) && parent.is_lazy(CROSS + 3));
+            let mut bytes = [0; 6];
+            parent.read_user(CROSS, &mut bytes).unwrap();
+            assert_eq!(&bytes, b"shared");
+        }
+        "neighbor" => {
+            let mut bytes = [0; 2];
+            parent.read(start.into(), &mut bytes[..1]).unwrap();
+            parent.read((start + PAGE).into(), &mut bytes[1..]).unwrap();
+            assert_eq!(&bytes, b"AB");
+        }
+        _ => unreachable!(),
+    }
+    attempts
+}
+
+fn shared_rollback(stable: (usize, usize)) {
+    for op in ["reserve", "inherit", "cross", "neighbor"] {
+        for kind in [1, 2] {
+            if op == "reserve" && kind == 1 {
+                continue; // reserving a range never populates data or page tables
+            }
+            let count = shared_attempt(op, kind, usize::MAX);
+            assert_eq!(resources(), stable);
+            println!("MINIOS ARCEOS mmap shared-profile op={op} kind={kind} attempts={count}");
+            for nth in 1..=count {
+                assert_eq!(shared_attempt(op, kind, nth), nth);
+                assert_eq!(resources(), stable);
+                println!(
+                    "MINIOS ARCEOS mmap shared-rollback op={op} kind={kind} nth={nth} triggered=true error=-12 root=same pins=same retry=ok pages={} heap={}",
+                    stable.0, stable.1
+                );
+            }
+        }
+    }
+}
+
 pub(crate) fn check(stable: (usize, usize)) {
     for op in ["map", "fork", "protect", "unmap"] {
         metadata(op);
@@ -163,4 +286,5 @@ pub(crate) fn check(stable: (usize, usize)) {
             );
         }
     }
+    shared_rollback(stable);
 }

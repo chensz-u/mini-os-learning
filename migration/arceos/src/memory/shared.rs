@@ -86,7 +86,7 @@ impl SharedFile {
         {
             return Err(AxError::UnexpectedEof);
         }
-        unique.file = Some(FilePage {
+        unique.kind = PageKind::File(FilePage {
             file: Arc::downgrade(self),
             index,
             dirty: AtomicBool::new(false),
@@ -99,7 +99,10 @@ impl SharedFile {
         let Some(page) = self.pages.lock()[offset / PAGE].upgrade() else {
             return Ok(());
         };
-        let dirty = &page.file.as_ref().expect("indexed file page").dirty;
+        let PageKind::File(metadata) = &page.kind else {
+            unreachable!("indexed file page")
+        };
+        let dirty = &metadata.dirty;
         if dirty.load(Ordering::Relaxed) {
             // User execution is suspended on this hart. write_back never
             // calls the ordinary file-write notification for this buffer.

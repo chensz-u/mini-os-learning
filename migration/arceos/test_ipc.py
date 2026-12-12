@@ -27,7 +27,47 @@ USER ipc retired count=3 bad-status=-14 tasks=1 copies=0 reused=1
 END = """MINIOS ARCEOS process exit pid=17 status=0
 MINIOS ARCEOS io-init stopped status=0
 """
-OK = BEGIN + END
+EXCHANGE = """MINIOS ARCEOS process fork parent=17 child=25 mode=cow
+USER ipc sent pid=25 hot=C private=c dropped=2 replacement=X
+USER ipc received child=25 hot=C private=p bytes=abcdef ro=-14 pending=q wrote=E
+USER ipc reply pid=25 cold=E refault=d private=c wrote=B
+MINIOS ARCEOS process exit pid=25 status=54
+MINIOS ARCEOS process waited parent=17 child=25 status=54
+USER ipc released child=25 peer=B data=17/23/21/17 reuse=0
+USER ipc invalid=4 no-space=-12
+"""
+REPLACE = """MINIOS ARCEOS process fork parent=17 child=26 mode=cow
+MINIOS ARCEOS exec rejected pid=26 error=-2
+USER ipc exec pid=26 rejected=-2 retained=K
+MINIOS ARCEOS exec committed pid=26 api=1008 old_root=0x801000 new_root=0x802000 argc=2 entry=0x10000 sp=0x7fffd0
+USER ipc replaced pid=26 old=-14 fresh=0 wrote=N
+MINIOS ARCEOS process exit pid=26 status=56
+MINIOS ARCEOS process waited parent=17 child=26 status=56
+USER ipc exec joined child=26 observed=K
+"""
+
+
+def relay():
+    rows = []
+    for i in range(9):
+        parent, leaf = 30 + 2*i, 31 + 2*i
+        code = 16909056 + i
+        rows.extend([
+            f'MINIOS ARCEOS process fork parent=17 child={parent} mode=cow',
+            f'MINIOS ARCEOS process fork parent={parent} child={leaf} mode=cow',
+            f'MINIOS ARCEOS process exit pid={leaf} status={code}',
+            f'MINIOS ARCEOS process wait-rejected parent={parent} target={leaf} error=-14',
+            f'MINIOS ARCEOS process waited parent={parent} child={leaf} status={code}',
+            f'MINIOS ARCEOS process exit pid={parent} status=55',
+            f'MINIOS ARCEOS process waited parent=17 child={parent} status=55',
+            f'USER ipc relay round={i} child={parent} byte={100+i} status={code} cold=2 released=2',
+        ])
+        tag = f'stable round={i}' if i else 'baseline'
+        rows.append(f'USER ipc {tag} pages=512 heap=8500 data=17 tables=4')
+    return '\n'.join(rows) + '\n'
+
+
+OK = BEGIN + EXCHANGE + REPLACE + relay() + END
 
 
 class IpcEvidence(unittest.TestCase):
@@ -44,6 +84,23 @@ class IpcEvidence(unittest.TestCase):
                          ('tasks=4', 'tasks=3'), ('reused=1', 'reused=0'),
                          ('copies=0', 'copies=1'), ('mode=cow', 'mode=eager')]:
             with self.subTest(old=old, new=new), self.assertRaises(ValueError):
+                verify_ipc(OK.replace(old, new, 1))
+
+    def test_missing_or_crossed_alias(self):
+        for old, new in [('bytes=abcdef', 'bytes=ABCDEF'), ('wrote=E', 'wrote=D'),
+                         ('pending=q', 'pending=x'), ('cold=E', 'cold=0'),
+                         ('received child=25', 'received child=23'), ('peer=B', 'peer=D'),
+                         ('17/23/21/17', '17/23/23/17'), ('17/23/21/17', '17/23/21/18'),
+                         ('replacement=X', 'replacement=a')]:
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                verify_ipc(OK.replace(old, new, 1))
+
+    def test_exec_and_grandchild_status(self):
+        for old, new in [('new_root=0x802000', 'new_root=0x801000'), ('retained=K', 'retained=N'),
+                         ('observed=K', 'observed=N'), ('parent=30 child=31', 'parent=17 child=31'),
+                         ('target=31', 'target=30'), ('round=0 child=30', 'round=1 child=32'),
+                         ('byte=101', 'byte=102'), ('heap=8500', 'heap=8501'), ('cold=2', 'cold=1')]:
+            with self.subTest(old=old), self.assertRaises(ValueError):
                 verify_ipc(OK.replace(old, new, 1))
 
     def test_missing_duplicated_or_out_of_order(self):

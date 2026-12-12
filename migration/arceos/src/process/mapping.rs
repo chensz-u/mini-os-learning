@@ -20,9 +20,14 @@ fn mmap(p: &mut Resources, frame: &TrapFrame) -> Result<usize, isize> {
     if r.a0 != 0 {
         return Err(EINVAL);
     }
-    let backing = if r.a3 == (MAP_PRIVATE | MAP_ANONYMOUS) {
+    let backing = if r.a3 == (MAP_PRIVATE | MAP_ANONYMOUS)
+        || r.a3 == (mini_abi::MAP_SHARED | MAP_ANONYMOUS)
+    {
         if r.a4 != usize::MAX || r.a5 != 0 {
             return Err(EINVAL);
+        }
+        if r.a3 & mini_abi::MAP_SHARED != 0 {
+            return p.space.map_shared_anon(r.a1, writable);
         }
         Backing::Anonymous
     } else if r.a3 == MAP_PRIVATE || r.a3 == mini_abi::MAP_SHARED {

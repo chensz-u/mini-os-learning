@@ -1,10 +1,12 @@
 //! Mappings grow down below the stack guard. The heap grows up.
+use super::anonymous::AnonymousMemory;
 use super::*;
 use mini_abi::{EINVAL, ENOMEM};
 
 #[derive(Clone)]
 pub(crate) enum Backing {
     Anonymous,
+    SharedAnon(Arc<AnonymousMemory>),
     #[cfg(feature = "disk-shell")]
     File(crate::storage::FileMapping),
     #[cfg(feature = "disk-shell")]
@@ -14,7 +16,6 @@ pub(crate) enum Backing {
     },
 }
 
-#[derive(Clone)]
 pub(crate) struct Region {
     start: usize,
     end: usize,
@@ -36,10 +37,51 @@ impl Backing {
         })
     }
 }
+impl Drop for Region {
+    fn drop(&mut self) {
+        if let Backing::SharedAnon(memory) = &self.backing {
+            memory.release(self.pages());
+        }
+    }
+}
+
 impl Region {
+    fn pages(&self) -> core::ops::Range<usize> {
+        let first = self.offset / PAGE;
+        first..first + (self.end - self.start) / PAGE
+    }
+
+    // Fork adds one mapping per covered page, including pages never touched.
+    // Splitting a region, in contrast, just transfers part of its coverage.
+    pub(super) fn inherit(&self) -> Self {
+        if let Backing::SharedAnon(memory) = &self.backing {
+            memory.inherit(self.pages());
+        }
+        Self {
+            backing: self.backing.clone(),
+            ..*self
+        }
+    }
+
+    fn split_off(&mut self, start: usize) -> Self {
+        debug_assert!(self.start < start && start < self.end);
+        let right = Self {
+            start,
+            end: self.end,
+            flags: self.flags,
+            offset: self.offset + (start - self.start),
+            backing: self.backing.clone(),
+        };
+        self.end = start;
+        right
+    }
+
     fn contiguous(&self, next: &Self) -> bool {
         match (&self.backing, &next.backing) {
             (Backing::Anonymous, Backing::Anonymous) => true,
+            (Backing::SharedAnon(left), Backing::SharedAnon(right)) => {
+                Arc::ptr_eq(left, right) && self.offset + (self.end - self.start) == next.offset
+            }
             #[cfg(feature = "disk-shell")]
             (Backing::File(left), Backing::File(right)) => {
                 left.same_file(right) && self.offset + (self.end - self.start) == next.offset
@@ -59,14 +101,8 @@ impl Region {
                     && Arc::ptr_eq(left, right)
                     && self.offset + (self.end - self.start) == next.offset
             }
-            #[cfg(feature = "disk-shell")]
             _ => false,
         }
-    }
-
-    fn trim_left(&mut self, start: usize) {
-        self.offset += start - self.start;
-        self.start = start;
     }
 }
 
@@ -99,6 +135,26 @@ impl UserMemory {
         backing: Backing,
         offset: usize,
     ) -> Result<usize, isize> {
+        self.map_with(length, writable, offset, |_| Ok(backing))
+    }
+
+    pub(crate) fn map_shared_anon(
+        &mut self,
+        length: usize,
+        writable: bool,
+    ) -> Result<usize, isize> {
+        self.map_with(length, writable, 0, |pages| {
+            AnonymousMemory::new(pages).map(Backing::SharedAnon)
+        })
+    }
+
+    fn map_with(
+        &mut self,
+        length: usize,
+        writable: bool,
+        offset: usize,
+        prepare: impl FnOnce(usize) -> Result<Backing, isize>,
+    ) -> Result<usize, isize> {
         let size = round_length(length)?;
         if offset % PAGE != 0 || offset.checked_add(size).is_none() || self.heap_base == 0 {
             return Err(EINVAL);
@@ -118,6 +174,7 @@ impl UserMemory {
             .filter(|&a| a >= self.program_break)
             .ok_or(ENOMEM)?;
         let flags = data_flags(writable);
+        let backing = prepare(size / PAGE)?;
         self.regions.try_reserve(1).map_err(|_| ENOMEM)?;
         self.regions.insert(
             index,
@@ -278,9 +335,7 @@ impl UserMemory {
             let i = self.regions.partition_point(|r| r.end <= boundary);
             if let Some(r) = self.regions.get_mut(i) {
                 if r.start < boundary && r.flags != flags {
-                    let mut right = r.clone();
-                    right.trim_left(boundary);
-                    r.end = boundary;
+                    let right = r.split_off(boundary);
                     self.regions.insert(i + 1, right);
                 }
             }
@@ -293,6 +348,8 @@ impl UserMemory {
         self.regions.dedup_by(|right, left| {
             if left.end == right.start && left.flags == right.flags && left.contiguous(right) {
                 left.end = right.end;
+                // The surviving region now covers both spans. Drop no offsets.
+                right.start = right.end;
                 true
             } else {
                 false
@@ -333,15 +390,14 @@ impl UserMemory {
             if end <= r.start {
                 continue;
             }
-            if r.start < start && end < r.end {
-                let mut right = r.clone();
-                right.trim_left(end);
-                r.end = start;
-                self.regions.insert(i + 1, right);
-            } else if r.start < start {
-                r.end = start;
+            if r.start < start {
+                let mut removed = r.split_off(start);
+                if end < removed.end {
+                    let right = removed.split_off(end);
+                    self.regions.insert(i + 1, right);
+                }
             } else if end < r.end {
-                r.trim_left(end);
+                *r = r.split_off(end);
             } else {
                 self.regions.remove(i);
             }
@@ -363,6 +419,16 @@ impl UserMemory {
         });
     }
 
+    pub(super) fn publish_anonymous(&self, frame: &Frame) {
+        if matches!(frame.page.kind, PageKind::SharedAnon) {
+            let r = self.region(frame.address).expect("owned shared range");
+            let Backing::SharedAnon(memory) = &r.backing else {
+                unreachable!("anonymous page without backing object")
+            };
+            memory.publish((r.offset + frame.address - r.start) / PAGE, &frame.page);
+        }
+    }
+
     pub(super) fn lazy_frame(
         &self,
         address: usize,
@@ -370,12 +436,18 @@ impl UserMemory {
         resident: &[Frame],
     ) -> AxResult<Frame> {
         let region = self.region(address);
-        #[cfg(feature = "disk-shell")]
         if let Some(r) = region {
-            if let Backing::Shared { cache, .. } = &r.backing {
+            let offset = r.offset + (address - r.start);
+            let page = match &r.backing {
+                Backing::SharedAnon(memory) => Some(memory.prepare(offset / PAGE)?),
+                #[cfg(feature = "disk-shell")]
+                Backing::Shared { cache, .. } => Some(cache.page(offset)?),
+                _ => None,
+            };
+            if let Some(page) = page {
                 return Ok(Frame {
                     zero: false,
-                    page: cache.page(r.offset + (address - r.start))?,
+                    page,
                     address,
                     flags: r.flags,
                 });
@@ -396,6 +468,7 @@ impl UserMemory {
         let flags = if let Some(r) = region {
             match &r.backing {
                 Backing::Anonymous => {}
+                Backing::SharedAnon(_) => unreachable!(),
                 #[cfg(feature = "disk-shell")]
                 Backing::Shared { .. } => unreachable!(),
                 #[cfg(feature = "disk-shell")]

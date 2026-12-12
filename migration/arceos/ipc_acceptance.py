@@ -25,15 +25,15 @@ def verify_ipc(text, mode='cow'):
 
     children = []
 
-    def fork():
-        child, = take(fr'MINIOS ARCEOS process fork parent={parent} child=([1-9]\d*) mode={mode}')
+    def fork(owner=parent):
+        child, = take(fr'MINIOS ARCEOS process fork parent={owner} child=([1-9]\d*) mode={mode}')
         if child == parent or child in children:
             raise ValueError('duplicate child')
         children.append(child)
         return child
 
-    def wait(child, status):
-        take(f'MINIOS ARCEOS process waited parent={parent} child={child} status={status}')
+    def wait(child, status, owner=parent):
+        take(f'MINIOS ARCEOS process waited parent={owner} child={child} status={status}')
 
     baseline = None
     for i, status in enumerate((51, -11, 53)):
@@ -52,8 +52,51 @@ def verify_ipc(text, mode='cow'):
     for i, status in ((2, 53), (0, 51), (1, -11)):
         wait(children[i], status)
     take(f'USER ipc retired count=3 bad-status=-14 tasks=1 copies=0 reused={int(mode == "cow")}')
+    peer = fork()
+    take(f'USER ipc sent pid={peer} hot=C private=c dropped=2 replacement=X')
+    take(f'USER ipc received child={peer} hot=C private=p bytes=abcdef ro=-14 pending=q wrote=E')
+    take(f'USER ipc reply pid={peer} cold=E refault=d private=c wrote=B')
+    take(f'MINIOS ARCEOS process exit pid={peer} status=54')
+    wait(peer, 54)
+    counts = tuple(map(int, take(fr'USER ipc released child={peer} peer=B data=(\d+)/(\d+)/(\d+)/(\d+) reuse=0')))
+    data = baseline[0] - 1  # the previous stage unmapped its last private page
+    if counts != (data, data + 6, data + 4, data):
+        raise ValueError('partial or final release changed frame ownership')
+    take('USER ipc invalid=4 no-space=-12')
+
+    replaced = fork()
+    take(f'MINIOS ARCEOS exec rejected pid={replaced} error=-2')
+    take(f'USER ipc exec pid={replaced} rejected=-2 retained=K')
+    old, new = take(f'MINIOS ARCEOS exec committed pid={replaced} api=1008 '
+                    r'old_root=(0x[0-9a-f]+) new_root=(0x[0-9a-f]+) argc=2 entry=0x[0-9a-f]+ sp=0x[0-9a-f]+')
+    if int(old, 16) == int(new, 16):
+        raise ValueError('exec kept its old root')
+    take(f'USER ipc replaced pid={replaced} old=-14 fresh=0 wrote=N')
+    take(f'MINIOS ARCEOS process exit pid={replaced} status=56')
+    wait(replaced, 56)
+    take(f'USER ipc exec joined child={replaced} observed=K')
+
+    stable = None
+    for i in range(9):
+        middle = fork()
+        leaf = fork(middle)
+        code = 0x01020300 + i
+        take(f'MINIOS ARCEOS process exit pid={leaf} status={code}')
+        take(f'MINIOS ARCEOS process wait-rejected parent={middle} target={leaf} error=-14')
+        wait(leaf, code, middle)
+        take(f'MINIOS ARCEOS process exit pid={middle} status=55')
+        wait(middle, 55)
+        take(f'USER ipc relay round={i} child={middle} byte={100+i} status={code} cold=2 released=2')
+        tag = 'baseline' if not i else f'stable round={i}'
+        resources = tuple(map(int, take(fr'USER ipc {tag} pages=(\d+) heap=(\d+) data=(\d+) tables=(\d+)')))
+        if not i:
+            if min(resources) < 1 or resources[2:] != (data, baseline[1]):
+                raise ValueError('invalid IPC resource baseline')
+            stable = resources
+        elif resources != stable:
+            raise ValueError(f'IPC leak in round {i}: {resources} vs {stable}')
     take(f'MINIOS ARCEOS process exit pid={parent} status=0')
     take('MINIOS ARCEOS io-init stopped status=0')
     if next(events, None) is not None:
         raise ValueError('unexpected trailing ipc event')
-    return dict(mode=mode, root=int(parent), children=len(children), baseline=baseline)
+    return dict(mode=mode, root=int(parent), children=len(children), baseline=baseline, rounds=8, stable=stable)
