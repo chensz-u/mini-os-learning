@@ -227,6 +227,7 @@ def verify(case, text, rules):
             + " tables=" + str(int(cross_baseline[0][3]) + 2) + " leaves=" + cross_baseline[0][4]
             + " retained-empty-tables=2 shrink=ok",
         )
+        _once(text, "USER pipe wrapped read=-12 fired=1 retry=0123456789abcdef")
         _once(text, "USER pipe publish-failure injected=1 released=ok retry=ok active=0")
         _once(text, "USER pipe startup-gate begin blockers=6")
         _once(text, "USER pipe startup-gate partial-fork=EAGAIN children=1 started=0 blockers=6 reaped=ok gates=0 resources=restored")

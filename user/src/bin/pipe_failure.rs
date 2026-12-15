@@ -145,6 +145,25 @@ fn pipe_array_failures() {
         undone,
         active
     );
+    // A failed copyout must not consume either half of a wrapped read.
+    let mut ends = [0; 2];
+    assert_eq!(pipe(&mut ends), 0);
+    let mut pad = [0; 1024 - 8];
+    assert_eq!(write(ends[1], &pad), pad.len() as isize);
+    let drain = pad.len() - 1;
+    assert_eq!(read(ends[0], &mut pad[..drain]), drain as isize);
+    let data = b"0123456789abcdef";
+    assert_eq!(write(ends[1], data), 16);
+    assert_eq!(read(ends[0], &mut pad[..1]), 1);
+    assert_eq!(close(ends[1]), 0);
+    assert_eq!(syscall(1100, [18, 1, 0]), 0);
+    assert_eq!(syscall(READ, [ends[0], address, 16]), ENOMEM);
+    assert_eq!(syscall(1100, [13, 0, 0]), 1);
+    assert_eq!(read(ends[0], &mut pad[..16]), 16);
+    assert_eq!(&pad[..16], data);
+    assert_eq!(close(ends[0]), 0);
+    println!("USER pipe wrapped read=-12 fired=1 retry=0123456789abcdef");
+
     let mut values = [0usize; 2];
     assert_eq!(syscall(PIPE, [address, 0, 0]), 0);
     unsafe {

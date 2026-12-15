@@ -47,7 +47,7 @@ def verify_mmap(text, sector, mode='cow'):
     take(f'USER mmap child pid={child} private=C lazy=l/0')
     wait(child, 41)
     take(f'USER mmap parent child={child} private=P lazy=t new=n reaped=41 pins=0')
-    take('USER mmap copy eof=-5 published=0 same-fd=abc cursor=d pipe=abcdef')
+    take('USER mmap copy eof=-5 published=0 same-fd=abc cursor=d wrapped=-5 kept=0 pipe=abcdef')
 
     for case, access, status in [('cold-ro', 'write', -11), ('hot-ro', 'write', -11),
                                  ('eof', 'read', -7), ('removed', 'read', -11)]:

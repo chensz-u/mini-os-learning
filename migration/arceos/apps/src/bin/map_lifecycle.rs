@@ -270,22 +270,34 @@ fn copy_paths() {
         (load(area), load(area + 3), load(area + 5)),
         (b'a', b'a', b'c')
     );
-    remove(area, 2 * PAGE);
-
-    let area = mapped(mmap(PAGE, PROT_READ, MAP_PRIVATE, fd, 0));
+    // Wrap abc|def at the ring end. The destination crosses EOF at the same split.
+    let source = mapped(mmap(PAGE, PROT_READ, MAP_PRIVATE, fd, 0));
     let mut ends = [0; 2];
     assert_eq!(pipe(&mut ends), 0);
-    assert_eq!(syscall(WRITE, [ends[1], area, 6]), 6);
+    let mut pad = [0; 1024 - 3];
+    assert_eq!(write(ends[1], &pad), pad.len() as isize);
+    let drain = pad.len() - 1;
+    assert_eq!(read(ends[0], &mut pad[..drain]), drain as isize);
+    assert_eq!(syscall(WRITE, [ends[1], source, 6]), 6);
+    assert_eq!(read(ends[0], &mut pad[..1]), 1);
+    assert_eq!(close(ends[1]), 0);
+    let dest = area + PAGE - 3;
+    let error = syscall(READ, [ends[0], dest, 6]);
+    assert_eq!(error, EIO);
+    assert_eq!([load(dest), load(dest + 1), load(dest + 2)], [0; 3]);
     let mut out = [0; 6];
     assert_eq!(read(ends[0], &mut out), 6);
     assert_eq!(&out, b"abcdef");
-    for end in ends {
-        assert_eq!(close(end), 0);
-    }
+    assert_eq!(read(ends[0], &mut out), 0);
+    assert_eq!(close(ends[0]), 0);
     assert_eq!(close(fd), 0);
     assert_eq!(unlink("copy"), 0);
-    remove(area, PAGE);
-    println!("USER mmap copy eof=-5 published=0 same-fd=abc cursor=d pipe=abcdef");
+    remove(source, PAGE);
+    remove(area, 2 * PAGE);
+    println!(
+        "USER mmap copy eof=-5 published=0 same-fd=abc cursor=d wrapped={} kept=0 pipe=abcdef",
+        error
+    );
 }
 
 fn fault_case(kind: &str, address: usize, write: bool, status: i32) {
