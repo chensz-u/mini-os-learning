@@ -74,6 +74,19 @@ MINIOS ARCEOS process waited parent=17 child=55 status=66
 USER ipc fifo registered=55,54 first=55 status=66
 MINIOS ARCEOS process exit pid=54 status=66
 MINIOS ARCEOS process waited parent=17 child=54 status=66
+USER ipc timed mismatch=-11 alone=-32 invalid=4 cold=1
+MINIOS ARCEOS process fork parent=17 child=56 mode=cow
+MINIOS ARCEOS process fork parent=17 child=57 mode=cow
+USER ipc idle pid=57 peers=2 start=901 deadline=40000901 end=40001791 timeout=-110 retry=-110
+MINIOS ARCEOS process exit pid=57 status=67
+MINIOS ARCEOS process waited parent=17 child=57 status=67
+MINIOS ARCEOS process exit pid=56 status=68
+MINIOS ARCEOS process waited parent=17 child=56 status=68
+USER ipc timed early=56 count=1 stale=0 cold=1
+MINIOS ARCEOS process fork parent=17 child=58 mode=cow
+MINIOS ARCEOS process exit pid=58 status=69
+MINIOS ARCEOS process waited parent=17 child=58 status=69
+USER ipc timed detached=58 wait=-32
 """
 
 
@@ -117,10 +130,19 @@ class IpcEvidence(unittest.TestCase):
         self.assertEqual(verify_ipc(OK.replace('mode=cow', 'mode=eager').replace('reused=1', 'reused=0'),
                                     'eager')['mode'], 'eager')
 
+    def test_deadline_cannot_fire_early_or_consume_a_wake(self):
+        for old, new in [('peers=2', 'peers=1'), ('pid=57 peers=', 'pid=56 peers='),
+                         ('end=40001791', 'end=40000900'), ('deadline=40000901', 'deadline=901'),
+                         ('timeout=-110', 'timeout=0'), ('retry=-110', 'retry=-32'),
+                         ('early=56', 'early=57'), ('stale=0', 'stale=1'),
+                         ('detached=58 wait=-32', 'detached=58 wait=-110')]:
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                verify_ipc(OK.replace(old, new, 1))
+
     def test_wait_during_orphan_collection(self):
         rows = ORPHAN.splitlines(keepends=True)
         rows[7], rows[8] = rows[8], rows[7]
-        self.assertEqual(verify_ipc(OK.replace(ORPHAN, ''.join(rows)))['children'], 31)
+        self.assertEqual(verify_ipc(OK.replace(ORPHAN, ''.join(rows)))['children'], 34)
 
     def test_orphan_after_last_writer_fault(self):
         for old, new in [('blocked=62', 'blocked=17'), ('write address=0x712000', 'write address=0x710000'),

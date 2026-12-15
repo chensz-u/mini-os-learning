@@ -12,6 +12,7 @@ mod fd;
 mod mapping;
 mod word;
 pub(crate) use crate::memory::memory_error;
+pub(crate) use word::init_word_timer;
 #[cfg(feature = "disk-shell")]
 mod filesystem;
 #[cfg(feature = "disk-shell")]
@@ -468,7 +469,16 @@ pub fn syscall(pid: usize, frame: &TrapFrame, number: usize) -> isize {
         #[cfg(feature = "disk-io-audit")]
         1101 if [frame.regs.a0, frame.regs.a1, frame.regs.a2] == [2, 0, 0] => crate::pipe::active(),
         mini_abi::WAIT_WORD | mini_abi::WAKE_WORD if frame.regs.a2 != 0 => mini_abi::EINVAL,
-        mini_abi::WAIT_WORD => word::wait(pid, frame.regs.a0, frame.regs.a1).unwrap_or_else(|e| e),
+        mini_abi::MONOTONIC_NS => {
+            if [frame.regs.a0, frame.regs.a1, frame.regs.a2] != [0; 3] {
+                return mini_abi::EINVAL;
+            }
+            isize::try_from(axhal::time::monotonic_time_nanos()).unwrap_or(mini_abi::ERANGE)
+        }
+        mini_abi::WAIT_WORD | mini_abi::WAIT_WORD_UNTIL => {
+            let until = (number == mini_abi::WAIT_WORD_UNTIL).then_some(frame.regs.a2);
+            word::wait(pid, frame.regs.a0, frame.regs.a1, until).unwrap_or_else(|e| e)
+        }
         mini_abi::WAKE_WORD => word::wake(pid, frame.regs.a0, frame.regs.a1).unwrap_or_else(|e| e),
         mini_abi::PIPE => fd::pipe(pid, frame.regs.a0),
         mini_abi::CLOSE => fd::close(pid, frame.regs.a0),

@@ -105,6 +105,23 @@ def verify_ipc(text, mode='cow'):
     take(f'MINIOS ARCEOS process exit pid={later} status=66')
     wait(later, 66)
 
+    take('USER ipc timed mismatch=-11 alone=-32 invalid=4 cold=1')
+    early = fork()
+    short = fork()
+    start, deadline, end = map(int, take(
+        fr'USER ipc idle pid={short} peers=2 start=(\d+) deadline=(\d+) end=(\d+) timeout=-110 retry=-110'))
+    if start <= 0 or deadline - start != 40_000_000 or end < deadline:
+        raise ValueError('incorrect monotonic deadline or early timeout')
+    take(f'MINIOS ARCEOS process exit pid={short} status=67')
+    wait(short, 67)
+    take(f'MINIOS ARCEOS process exit pid={early} status=68')
+    wait(early, 68)
+    take(f'USER ipc timed early={early} count=1 stale=0 cold=1')
+    detached = fork()
+    take(f'MINIOS ARCEOS process exit pid={detached} status=69')
+    wait(detached, 69)
+    take(f'USER ipc timed detached={detached} wait=-32')
+
     stable = None
     for i in range(9):
         middle = fork()

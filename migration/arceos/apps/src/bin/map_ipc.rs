@@ -2,6 +2,9 @@
 #![no_main]
 use mini_user::*;
 
+#[path = "map_ipc/deadline.rs"]
+mod deadline;
+
 const PAGE: usize = 4096;
 const RW: usize = PROT_READ | PROT_WRITE;
 const PRIVATE: usize = MAP_PRIVATE | MAP_ANONYMOUS;
@@ -610,6 +613,7 @@ pub extern "C" fn main(argc: usize, argv: usize) -> i32 {
     word_contract();
     word_detach();
     registration_order();
+    deadline::check();
     relay(0);
     let base = memory();
     println!(

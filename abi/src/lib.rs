@@ -58,6 +58,7 @@ pub const ENOMEM: isize = -12;
 pub const EMFILE: isize = -24;
 pub const ENFILE: isize = -23;
 pub const EPIPE: isize = -32;
+pub const ETIMEDOUT: isize = -110;
 pub const ECHILD: isize = -10;
 pub const READDIR: usize = 1001;
 pub const TASKINFO: usize = 1002;
@@ -154,6 +155,7 @@ pub fn errno_name(error: isize) -> &'static str {
         EMFILE => "EMFILE",
         ENFILE => "ENFILE",
         EPIPE => "EPIPE",
+        ETIMEDOUT => "ETIMEDOUT",
         ENOSPC => "ENOSPC",
         EROFS => "EROFS",
         ENOSYS => "ENOSYS",
@@ -175,6 +177,10 @@ pub const READ_WAIT: usize = 1016;
 /// ArceOS shared anonymous mappings. Compare and sleep, or wake up to a limit.
 pub const WAIT_WORD: usize = 1017;
 pub const WAKE_WORD: usize = 1018;
+/// Same word comparison as WAIT_WORD, with an absolute monotonic deadline in a2.
+pub const WAIT_WORD_UNTIL: usize = 1019;
+/// Nanoseconds on this boot's monotonic clock. All arguments reserved (zero).
+pub const MONOTONIC_NS: usize = 1020;
 pub const DIRECTORY_ABI_VERSION: usize = 1;
 pub const PATH_MAX: usize = 255;
 pub const NAME_MAX: usize = 27;

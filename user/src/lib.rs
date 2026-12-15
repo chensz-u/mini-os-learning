@@ -135,6 +135,18 @@ pub fn wait_word(address: usize, expected: u32) -> isize {
     syscall(WAIT_WORD, [address, expected as usize, 0])
 }
 
+/// Read the same clock used by wait_word_until. The epoch is boot-specific.
+pub fn monotonic_ns() -> Result<usize, isize> {
+    let value = syscall(MONOTONIC_NS, [0; 3]);
+    usize::try_from(value).map_err(|_| value)
+}
+
+/// Block until notified, the last peer detaches, or the deadline expires.
+/// Keep the original deadline when retrying after a change of the word.
+pub fn wait_word_until(address: usize, expected: u32, deadline_ns: usize) -> isize {
+    syscall(WAIT_WORD_UNTIL, [address, expected as usize, deadline_ns])
+}
+
 /// Wake up to limit registered waiters on this word and return their count.
 /// Use a release store before waking and an acquire load before consuming data.
 pub fn wake_word(address: usize, limit: usize) -> isize {
