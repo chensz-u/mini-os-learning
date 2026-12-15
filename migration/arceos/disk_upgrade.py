@@ -11,7 +11,7 @@ import tempfile
 from disk_shell import APPS, ROOT, build, digest, disk_directory, qemu, update_apps
 from journal_shell import copy_volume
 from journal_acceptance import require_replay
-from shell_session import session
+from shell_session import RELAY_REPORT, SHARE_REPORT, session
 from upgrade_acceptance import current, historical
 
 V041 = '7d2449ef0be21d6e64c46cf11bca9b4d653394ce'
@@ -106,13 +106,15 @@ def main():
         outputs = {cmd: (data, [0]) for cmd, data in FILES.items()}
         outputs.update({'sum 19 23 | upper | wc': ('bytes=7 lines=1', [0, 0, 0]),
                         'mkdir keep': ('mkdir: created keep', [0]), 'sum 1 2 > keep/value': (None, [0]),
-                        'cat keep/value': ('sum=3', [0])})
+                        'cat keep/value': ('sum=3', [0]),
+                        'vmstat share': (SHARE_REPORT, [0]), 'vmstat relay': (RELAY_REPORT, [0])})
         commands = [*FILES, 'sum 19 23 | upper | wc', 'mkdir keep', 'sum 1 2 > keep/value', 'cat keep/value', 'shutdown']
         current(boot('new', migrated, image, commands), commands, outputs, FILES)
         # Repeat on a disk containing a directory and a newly created data file.
         record['tree_transaction'] = update_apps(target, image)
-        commands = [*FILES, 'cat keep/value', 'shutdown']
-        current(boot('restart', migrated, image, commands), commands, outputs, FILES)
+        # A stale vmstat binary cannot exercise either new shared-memory call.
+        restart = [*FILES, 'cat keep/value', 'vmstat share', 'vmstat relay', 'shutdown']
+        current(boot('restart', migrated, image, restart), restart, outputs, FILES)
         if record['boots'][-1]['before'] != record['boots'][-1]['after']:
             raise ValueError('read-only restart changed the updated tree')
         record['offline'] = subprocess.check_output([packer, image, '--check'], text=True).strip()
@@ -122,10 +124,9 @@ def main():
         require_replay(text, 0)
         current(text, commands, outputs, FILES)
         record['journal_tree_transaction'] = update_apps(target, volume, journal=True)
-        commands = [*FILES, 'cat keep/value', 'shutdown']
-        text = boot('journal-restart', qemu(binary, volume, journal=True, read_only=True), volume, commands)
+        text = boot('journal-restart', qemu(binary, volume, journal=True, read_only=True), volume, restart)
         require_replay(text, 0)
-        current(text, commands, outputs, FILES)
+        current(text, restart, outputs, FILES)
         if record['boots'][-1]['before'] != record['boots'][-1]['after']:
             raise ValueError('read-only restart changed the updated journal volume')
         record['journal_offline'] = subprocess.check_output([packer, volume, '--check'], text=True).strip()

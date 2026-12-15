@@ -114,7 +114,9 @@ pub fn sbrk(increment: isize) -> isize {
         EINVAL
     }
 }
-/// Map private pages or shared file pages at a kernel-selected address. Offset is in bytes.
+/// Map private or shared pages at a kernel-selected address. Offset is in bytes.
+/// Anonymous mappings take fd = usize::MAX, offset = 0. With MAP_SHARED,
+/// fork shares even offsets neither process has touched yet.
 /// Returns a page-aligned address or a negative errno.
 pub fn mmap(len: usize, prot: usize, flags: usize, fd: usize, offset: usize) -> isize {
     let result: isize;
@@ -124,6 +126,31 @@ pub fn mmap(len: usize, prot: usize, flags: usize, fd: usize, offset: usize) -> 
             in("a7") MMAP, options(nostack));
     }
     result
+}
+
+/// Sleep while registering an aligned shared anonymous word equal to expected.
+/// A mismatch returns EAGAIN. Losing the last peer returns EPIPE. Recheck
+/// the application condition after waking. A store alone is not a wake.
+pub fn wait_word(address: usize, expected: u32) -> isize {
+    syscall(WAIT_WORD, [address, expected as usize, 0])
+}
+
+/// Read the same clock used by wait_word_until. The epoch is boot-specific.
+pub fn monotonic_ns() -> Result<usize, isize> {
+    let value = syscall(MONOTONIC_NS, [0; 3]);
+    usize::try_from(value).map_err(|_| value)
+}
+
+/// Block until notified, the last peer detaches, or the deadline expires.
+/// Keep the original deadline when retrying after a change of the word.
+pub fn wait_word_until(address: usize, expected: u32, deadline_ns: usize) -> isize {
+    syscall(WAIT_WORD_UNTIL, [address, expected as usize, deadline_ns])
+}
+
+/// Wake up to limit registered waiters on this word and return their count.
+/// Use a release store before waking and an acquire load before consuming data.
+pub fn wake_word(address: usize, limit: usize) -> isize {
+    syscall(WAKE_WORD, [address, limit, 0])
 }
 
 /// Write back shared file pages in this range and wait for storage sync.
@@ -139,7 +166,8 @@ pub fn mincore(address: usize, len: usize, output: &mut [u8]) -> isize {
     syscall(MINCORE, [address, len, output.as_mut_ptr() as usize])
 }
 
-/// Discard private changes while keeping the virtual range and backing file.
+/// Remove resident translations and discard private changes. Shared anonymous
+/// bytes survive as long as that offset is mapped, even without resident PTEs.
 ///
 /// # Safety
 /// No live reference may depend on the contents of discarded pages.
@@ -147,7 +175,7 @@ pub unsafe fn madvise(address: usize, len: usize, advice: usize) -> isize {
     syscall(MADVISE, [address, len, advice])
 }
 
-/// Change private mapping permissions. Only readable data pages are supported.
+/// Change mapping permissions for this process. Only readable data pages are supported.
 ///
 /// # Safety
 /// Outstanding references must remain valid with the new permissions.
@@ -190,6 +218,14 @@ pub fn waitpid(pid: usize, status: &mut i32) -> isize {
         }
         yield_now();
     }
+}
+/// A timeout never consumes the child's status. A ready child takes
+/// precedence over the deadline. Older kernels return ENOSYS.
+pub fn waitpid_until(pid: usize, status: &mut i32, deadline_ns: usize) -> isize {
+    syscall(
+        WAITPID_UNTIL,
+        [pid, status as *mut i32 as usize, deadline_ns],
+    )
 }
 pub unsafe fn arg<'a>(index: usize, argc: usize, argv: usize) -> Option<&'a str> {
     if index >= argc {
@@ -258,6 +294,10 @@ pub fn fstat(fd: usize) -> Result<FileStat, isize> {
     } else {
         Ok(info)
     }
+}
+/// Includes the file's dirty MAP_SHARED pages in other address spaces.
+pub fn fsync(fd: usize) -> isize {
+    syscall(FSYNC, [fd, 0, 0])
 }
 pub fn close(fd: usize) -> isize {
     syscall(CLOSE, [fd, 0, 0])

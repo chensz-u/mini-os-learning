@@ -421,6 +421,19 @@ impl Inode {
     }
     /// Write atomically with respect to allocation failures.
     pub fn try_write_at(&self, offset: usize, buf: &[u8]) -> Result<usize, FsError> {
+        self.try_write_at_with(offset, buf, |_| {})
+    }
+
+    /// Report bytes accepted by the cache even if the later writeback failed.
+    /// An incomplete mutation or an empty write never calls `accepted`.
+    /// The callback runs outside the filesystem lock. Callers sharing a second
+    /// cache must serialize the entire operation, including this notification.
+    pub fn try_write_at_with(
+        &self,
+        offset: usize,
+        buf: &[u8],
+        accepted: impl FnOnce(usize),
+    ) -> Result<usize, FsError> {
         if buf.is_empty() {
             return Ok(0);
         }
@@ -438,7 +451,10 @@ impl Inode {
                 inode.write_at(offset, buf, &self.block_device)
             })
         })?;
-        self.writeback()?;
+        let result = self.writeback();
+        drop(fs);
+        accepted(written);
+        result?;
         Ok(written)
     }
     /// Source-compatible wrapper. A writeback failure may follow a cache

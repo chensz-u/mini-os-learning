@@ -168,3 +168,18 @@ required-features = ["io-audit"]
 name = "map_shared"
 path = "src/bin/map_shared.rs"
 required-features = ["io-audit"]
+
+[[bin]]
+name = "map_sync"
+path = "src/bin/map_sync.rs"
+required-features = ["io-audit"]
+
+[[bin]]
+name = "map_ipc"
+path = "src/bin/map_ipc.rs"
+required-features = ["io-audit"]
+
+[[bin]]
+name = "wait_tree"
+path = "src/bin/wait_tree.rs"
+required-features = ["io-audit"]

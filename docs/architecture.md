@@ -33,6 +33,8 @@
 | 换程序 | [exec 提交边界](../migration/arceos/EXEC.md) | [任务与系统调用](../os/src/task.rs) |
 | COW 和按需堆 | [用户内存](../migration/arceos/src/memory.rs) · [堆](../migration/arceos/src/memory/heap.rs) | [内存设计](design/cow-lazy-heap.md) |
 | 私有和共享映射 | [系统调用](../migration/arceos/src/process/mapping.rs) · [区间和文件引用](../migration/arceos/src/memory/regions.rs) · [按需装页](../migration/arceos/src/memory/demand.rs) · [同一文件的共享页与写回](../migration/arceos/src/memory/shared.rs) | 未实现这组接口 |
+| 共享内存等待 | [对象和页偏移](../migration/arceos/src/memory/anonymous.rs) · [登记、定向通知与最后对端退出](../migration/arceos/src/process/word.rs) · [双向交接实验](../labs/L21/README.md) | 未实现这组接口 |
+| 限时等待 | [周期中断](../migration/arceos/src/process/timer.rs) · [子进程收取](../migration/arceos/src/process.rs) · [L22](../labs/L22/README.md) | 保留非阻塞、无限等待两种 waitpid |
 | 输入和管道 | [UART 中断](../migration/arceos/src/console/uart.rs) · [管道](../migration/arceos/src/pipe.rs) | [管道与重定向](design/pipe-and-shell.md) |
 
 在 ArceOS 上，用户任务退出要结束当前任务，不能调用会关闭整机的 `axstd::process::exit`。改动进程退出路径时，还要检查阻塞中的父进程、未关闭的管道端和已经删除名称的文件。
@@ -40,8 +42,8 @@
 ## 🧪 改动后的检查入口
 
 - 用户进程、COW、懒分配和失败回滚用 [check.py](../migration/arceos/check.py)。默认 COW，`--allocation-audit --eager-fork` 用来对照完整复制。
-- [私有映射](design/mmap.md)用 `python3 migration/arceos/io_audit.py --case mmap`。共享写回用 `python3 migration/arceos/shared_audit.py`。两者都能加 `--eager-fork` 对照完整复制。
-- 描述符、管道与控制台用 [io_audit.py](../migration/arceos/io_audit.py)。普通盘与设备错误用 `python3 migration/arceos/disk_shell.py --check`。日志盘中断恢复用 `make arceos-recovery`。[L20](../labs/L20/README.md) 直接使用这些启动的报告和原始日志。
+- [私有映射](design/mmap.md)用 `python3 migration/arceos/io_audit.py --case mmap`。共享写回用 `python3 migration/arceos/shared_audit.py`。两者都能加 `--eager-fork` 对照完整复制。用 `python3 migration/arceos/shared_audit.py --sync` 观察父进程如何通过[普通文件描述符](../migration/arceos/src/process/filesystem.rs)同步子进程改过的页，并检查写回失败后的重试和退出清理。
+- 描述符、管道、匿名共享和控制台用 [io_audit.py](../migration/arceos/io_audit.py)。普通盘与设备错误用 `python3 migration/arceos/disk_shell.py --check`。日志盘中断恢复用 `make arceos-recovery`。[L20](../labs/L20/README.md) 直接使用这些启动的报告和原始日志。
 - 改动共享文件代码时两条路径都受影响。`make host-test` 覆盖文件对象、块与宿主工具，`make test` 验证教学内核，`make arceos-test` 验证迁移路径。完整入口和构建条件见[项目首页](../README.md)。
 
 [教学目录](index.md) · [日志的提交和恢复](design/storage-journal.md) · [第三方代码边界](../THIRD_PARTY.md)

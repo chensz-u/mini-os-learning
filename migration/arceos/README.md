@@ -33,7 +33,7 @@ setup 将 nightly-2025-05-20、构建工具及缓存安装到 `$HOME/.cache/mini
 
 检查入口先构建，再启动真实 QEMU；30秒超时算失败。`build/arceos` 保留构建日志、ELF/bin、串口原文及带哈希的结果。首阶段不连接任何磁盘，也不启用网络。
 
-完整验收先运行 `make arceos-host-test`，再运行 `make arceos-test`。后者通过 [verify.sh](verify.sh) 依次执行普通 COW、COW 分配审计、eager 分配审计、内置 Shell、普通盘、日志盘、旧盘升级、I/O（fd、管道、私有映射、串口）、eager 私有映射以及两种 fork 模式的共享文件写回。每组保留日志、结果及本组最后一份内核文件，见 `build/arceos-ci/run-*/`。升级组还要求检出包含 v0.4.1 的完整历史，并安装[原内核工具链](../../docs/environment.md)。
+完整验收先运行 `make arceos-host-test`，再运行 `make arceos-test`。后者通过 [verify.sh](verify.sh) 分 13 组执行普通 COW、COW 分配审计、eager 分配审计、内置 Shell、普通盘、日志盘、旧盘升级、I/O（fd、管道、私有映射、匿名共享、满槽限时等待、串口）、eager 私有映射、eager 匿名共享、两种 fork 模式的共享文件写回和 COW 下的跨进程文件同步。每组保留日志、结果及本组最后一份内核文件，见 `build/arceos-ci/run-*/`。升级组还要求检出包含 v0.4.1 的完整历史，并安装[原内核工具链](../../docs/environment.md)。
 
 ## 已接入的范围
 
@@ -60,18 +60,36 @@ exec/execv 已接入独立新空间准备与一次提交，保留 PID、父子�
 
 ArceOS 的 `axstd::process::exit` 关闭整机，不可用作用户进程 exit。本入口使用 `axtask::exit` 结束非初始用户任务，使用任务持有的 UspaceContext 进入用户态；不在内核栈 trap 保存区放置该初始现场，不启用第二套页分配器或调度器。
 
+## 匿名共享与阻塞通信
+
+`vmstat share` 展示同一次 `fork` 中的共享和隔离。子进程写入后退出，父进程仍能从原本未装入的页上读到 7。`vmstat relay` 在一页内存上传递 32 次请求与回复，最后检查平方和 11440。两条命令都能从无盘和带盘 Shell 运行。练习见 [L21](../../labs/L21/README.md)。
+
+`vmstat wait 40` 在两种 Shell 中都能运行。它等待一个没有对端通知的共享字，检查实测纳秒数、超时后的通知数量和父进程资源。用 [L22](../../labs/L22/README.md) 实现同一时钟上的限时收取子进程。
+
+```sh
+python3 migration/arceos/io_audit.py --case ipc
+python3 migration/arceos/io_audit.py --case ipc --eager-fork
+```
+
+IPC 默认在一次启动里预热 1 轮，再做 8 轮。要观察长时间重复登记，可在以上命令后加 `--deadline-rounds 1024`，取值 1 到 65536。父进程等子进程 10 毫秒，子进程等共享字 50 毫秒。每轮检查两种超时、递增的确认值和四项资源，长测只打印部分采样。最后一次显式通知让子进程正常退出。日志和摘要在 `build/arceos/io-audit-ipc.log` 与 `build/arceos/io-audit-ipc-result.json`。再次执行前请保留需要的日志。
+
+运行 `python3 migration/arceos/io_audit.py --case timers` 让七个父进程和一个末级进程共用同一到期时刻。建链后，最末进程先唤醒已经集合的七个父进程，确认它们再次阻塞后再等待共享字。只有七个父进程都核对过超时结果，末级进程才能退出。测试在同一次启动中建链、收取两次，比较清理后的资源。可加 `--eager-fork` 对照。
+
+测试用临时盘，在父进程收取退出状态前检查用户页回收，再核对定向唤醒、最后对端消失和三代进程之间的跨页传递。调度器仍按单核、每进程一个用户线程运行。不能将 `WAIT_WORD` 和 `WAKE_WORD` 当作完整 Linux futex 接口。
+
 ## 私有映射与共享写回
 
-用 `vmstat map` 查看匿名页的驻留和丢弃。带盘时可给它传一个非空文件，或用 `cat --map FILE | wc` 按 16 KiB 窗口读取文件。`writefile --map FILE OFFSET TEXT` 从十进制字节偏移开始覆盖已有文件。它会调用 `msync`，越过文件末尾则直接报错。已有镜像需要更新应用才能使用这些选项。[运行示例与限制](../../docs/design/mmap.md)
+用 `vmstat map` 查看匿名页的驻留和丢弃。带盘时可给它传一个非空文件，或用 `cat --map FILE | wc` 按 16 KiB 窗口读取文件。`writefile --map FILE OFFSET TEXT` 从十进制字节偏移开始覆盖已有文件。它会调用 `msync`，越过文件末尾则直接报错。`sync FILE` 通过独立打开的普通文件句柄同步该文件，其他进程的共享映射也在范围内。已有镜像需要更新应用才能使用这些选项。[运行示例与限制](../../docs/design/mmap.md)
 
 ```sh
 python3 migration/arceos/io_audit.py --case mmap
 python3 migration/arceos/io_audit.py --case mmap --eager-fork
 python3 migration/arceos/shared_audit.py
 python3 migration/arceos/shared_audit.py --eager-fork
+python3 migration/arceos/shared_audit.py --sync
 ```
 
-前两条命令验证私有映射，后两条验证共享映射。每组都对照 COW 和完整复制。共享测试先注入一次写回错误，再重启同一张临时盘检查内容、文件长度和末页填充。分配失败路径随 `check.py --allocation-audit` 运行。
+前两条命令验证私有映射，第三、四条验证共享映射。两组都对照 COW 和完整复制。共享测试先注入一次写回错误，再重启同一张临时盘检查内容、文件长度和末页填充。最后一条在子进程退出前读取四个原始扇区，核对 `fsync` 的同步范围，再注入退出写回错误，重启检查后续页是否保存。分配失败路径随 `check.py --allocation-audit` 运行。
 
 ## 日志盘与恢复实验
 
@@ -89,7 +107,7 @@ python3 migration/arceos/shared_audit.py --eager-fork
 
 `--check` 还会在临时副本上测试 VirtIO 只读、扇区读写错误、关机刷新失败和重启读回。故障由 QEMU 的 blkdebug 注入，内核不提供注入接口。遇到 `disk state=aborted` 应保留原镜像，在副本上离线检查后再决定如何恢复。见[设备错误和缓存一致性](../../docs/iterations/2026-12-12-arceos-disk-io.md)。
 
-使用 `python3 migration/arceos/disk_upgrade.py` 验证从 v0.4.1 镜像升级。入口会在临时目录构建历史内核，要求本地 Git 包含历史提交，并具备原内核和 ArceOS 两套构建环境。升级自己的专用盘前先关机并备份，再用 `python3 migration/arceos/disk_shell.py --update` 更新镜像内的应用。
+使用 `python3 migration/arceos/disk_upgrade.py` 验证从 v0.4.1 镜像升级。普通盘和日志盘完成程序更新后，再次启动时都要读回用户数据、运行 `vmstat share` 和 `vmstat relay`，并核对整盘哈希没有变化。入口会在临时目录构建历史内核，要求本地 Git 包含历史提交，并具备原内核和 ArceOS 两套构建环境。升级自己的专用盘前先关机并备份，再用 `python3 migration/arceos/disk_shell.py --update` 更新镜像内的应用。
 
 文件描述符与阻塞管道的目标系统验收使用 `python3 migration/arceos/io_audit.py`。可用 `--case fd` 或 `--case pipe` 选择其一。[生命周期记录](../../docs/iterations/2026-12-01-arceos-io-lifecycle.md)
 

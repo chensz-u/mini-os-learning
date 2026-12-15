@@ -14,7 +14,7 @@ import tempfile
 
 from firmware import FIRMWARE, FIRMWARE_SHA256
 from shell import ROOT, digest
-from shell_session import interactive, session, verify
+from shell_session import RELAY_REPORT, SHARE_REPORT, interactive, session, verify
 from boot_failures import check_boot_failures
 from disk_device import check_device
 
@@ -25,6 +25,9 @@ PROGRAMS = {
     'df': ('open deleted: files=0 descriptions=0 file_fds=0', [0]),
     'mkdir lesson': ('mkdir: created lesson', [0]),
     'pwd': ('/lesson', [0]),
+    'sync note': ('[shell] synced note', []),
+    'sync missing': ('[shell] sync: missing: -2 (ENOENT)', []),
+    'sync': ('[shell] usage: sync FILE', []),
     'sum 19 23 > note': (None, [0]),
     'cat note | upper | wc': ('bytes=7 lines=1', [0, 0, 0]),
     'ls': ('note 7', [0]),
@@ -36,6 +39,9 @@ PROGRAMS = {
     'cat --map note | wc': ('bytes=7 lines=1', [0, 0]),
     'cat --map note.txt | wc': ('bytes=0 lines=0', [0, 0]),
     'cat --map hello | wc': (None, [0, 0]),
+    'vmstat share': (SHARE_REPORT, [0]),
+    'vmstat relay': (RELAY_REPORT, [0]),
+    'vmstat wait 40': (None, [0]),
     'vmstat map note': ('vmstat map source=file first=115 private=140 reload=115 resident=0/1/0/1 released=1', [0]),
     'vmstat map note.txt': ('vmstat map: empty file', [1]),
     'rm note': ('rm: removed note', [0]),
@@ -60,9 +66,10 @@ PROGRAMS = {
 BOOTS = (
     ['df', 'mkdir lesson', 'cd lesson', 'pwd', 'sum 19 23 > note', 'vmstat map note',
      'cat --map note | wc', 'cat note | upper | wc', 'writefile --map note 4 84',
-     'writefile --map note 6 ab', 'cat ./note', 'writefile --map note 4 42', 'ls', 'df', 'shutdown'],
+     'writefile --map note 6 ab', 'cat ./note', 'writefile --map note 4 42',
+     'sync note', 'sync missing', 'sync', 'ls', 'df', 'shutdown'],
     ['cd lesson', 'pwd', 'cat note', 'ls', 'df', 'rm note', 'cd /', 'rmdir lesson', 'df', 'shutdown'],
-    ['ls /lesson', 'df', 'ls /', 'vmstat map note.txt', 'cat --map note.txt | wc',
+    ['ls /lesson', 'df', 'ls /', 'vmstat share', 'vmstat relay', 'vmstat wait 40', 'vmstat map note.txt', 'cat --map note.txt | wc',
      'cat --map hello | wc', 'ps', 'free', 'badsys', 'fscheck', 'capacity', 'lifecycle',
      'hello', 'exec_child', 'isolate_a', 'isolate_b', 'peer', 'fault', 'breakpoint', 'sum 1 2', 'shutdown'],
 )

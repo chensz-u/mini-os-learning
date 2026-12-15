@@ -60,12 +60,21 @@ def unique_sector(image, data):
     raise ValueError('no unique sector in test image for the requested payload')
 
 
-def inject(command, config, event, sector=None, *, once=False, stop=False):
+def error_rule(event, sector=None, *, once=False):
     rule = f'[inject-error]\nevent = "{event}"\nerrno = "5"\nimmediately = "on"\n'
+    # The event arms the rule. A later read of the same sector must not
+    # consume a write failure during a cache refill (blkdebug since 4.1).
+    operation = {'read_aio': 'read', 'write_aio': 'write', 'flush_to_disk': 'flush'}[event]
+    rule += f'iotype = "{operation}"\n'
     if sector is not None:
         rule += f'sector = "{sector}"\n'
     if once:
         rule += 'once = "on"\n'
+    return rule
+
+
+def inject(command, config, event, sector=None, *, once=False, stop=False, extra_rules=''):
+    rule = error_rule(event, sector, once=once) + extra_rules
     config.write_text(rule)
     drive = command.index('-drive') + 1
     command[drive] = command[drive].replace('file=', f'file=blkdebug:{config}:')

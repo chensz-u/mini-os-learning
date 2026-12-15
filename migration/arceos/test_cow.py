@@ -95,6 +95,13 @@ def cow_rows(audit=False, mode='cow'):
             rows.append(f'MINIOS ARCEOS mmap profile kind={kind} attempts={count}')
             for nth in range(1, count+1):
                 rows.append(f'MINIOS ARCEOS mmap rollback op=cross kind={kind} nth={nth} triggered=true error=-12 root=same refs=same retry=mapped parent=old pages=100 heap=2000')
+        for operation, allocations in [('reserve', (0, 3)), ('inherit', (3, 2)),
+                                       ('cross', (6, 3)), ('neighbor', (1, 2))]:
+            for kind, count in enumerate(allocations, 1):
+                if count:
+                    rows.append(f'MINIOS ARCEOS mmap shared-profile op={operation} kind={kind} attempts={count}')
+                for nth in range(1, count + 1):
+                    rows.append(f'MINIOS ARCEOS mmap shared-rollback op={operation} kind={kind} nth={nth} triggered=true error=-12 root=same pins=same retry=ok pages=100 heap=2000')
         for kind,nth in ((1,1),(2,1),(2,2)):
             rows.append(f'MINIOS ARCEOS heap neighbor kind={kind} nth={nth} triggered=true error=-12 root=same retry=x pages=100 heap=2000')
         for shape in ('lazy-lazy','shared-lazy'):
@@ -127,6 +134,24 @@ class CowEvidence(unittest.TestCase):
                            [rows[i].replace('retry=', 'missing=')], [rows[i].replace('heap=2000', 'heap=2001')]):
                 with self.subTest(key=key), self.assertRaises(AssertionError):
                     verify_cow(rows[:i] + change + rows[i+1:], True)
+
+    def test_anonymous_shared_allocation_rollback(self):
+        rows = cow_rows(True)
+        for key in ('shared-profile op=cross kind=1', 'shared-rollback op=reserve kind=2 nth=3',
+                    'shared-rollback op=inherit kind=1 nth=3', 'shared-rollback op=cross kind=2 nth=3',
+                    'shared-rollback op=neighbor kind=2 nth=2'):
+            pos = next(i for i, row in enumerate(rows) if key in row)
+            entry = rows[pos]
+            variants = [[], [entry, entry], [rows[pos-1]]]
+            if 'profile' in key:
+                variants.append([entry.replace('attempts=6', 'attempts=5')])
+            else:
+                variants.extend([[entry.replace(a, b)] for a, b in [
+                    ('triggered=true', 'triggered=false'), ('pages=100', 'pages=101'),
+                    ('pins=same', 'pins=changed'), ('heap=2000', 'heap=1999'), ('retry=ok', 'retry=fail')]])
+            for change in variants:
+                with self.subTest(key=key, change=change), self.assertRaises(AssertionError):
+                    verify_cow(rows[:pos] + change + rows[pos+1:], True)
 
     def test_heap_failed_transaction_evidence(self):
         rows = cow_rows(True)

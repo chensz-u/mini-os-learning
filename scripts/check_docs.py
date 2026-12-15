@@ -11,10 +11,15 @@ def main():
     lessons = sorted((ROOT / "docs/lessons").glob("*.md"))
     if [p.name[:2] for p in lessons] != [f"{n:02}" for n in range(22)]:
         errors.append("Expected exactly lessons 00 through 21")
-    labs = range(1, 21)
+    labs = range(1, 23)
     for n in labs:
         if not (ROOT / f"labs/L{n:02}/README.md").is_file():
             errors.append(f"Missing lab L{n:02}")
+    # Students apply each starter independently to the shipping solution.
+    for lab in ("L21", "L22"):
+        patch = f"labs/{lab}/starter.patch"
+        if subprocess.run(["git", "apply", "--check", patch], cwd=ROOT).returncode:
+            errors.append(f"{lab} starter no longer applies")
     files = [ROOT / n for n in ["README.md", "CHANGELOG.md", "THIRD_PARTY.md"]]
     files += list((ROOT / "migration/arceos").glob("*.md"))
     files += list((ROOT / "docs").rglob("*.md")) + list((ROOT / "labs").rglob("*.md"))

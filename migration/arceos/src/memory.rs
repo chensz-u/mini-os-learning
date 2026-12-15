@@ -7,6 +7,8 @@ use axhal::{
 use memory_addr::{PhysAddr, VirtAddr};
 use std::{sync::Arc, vec::Vec};
 
+mod anonymous;
+pub(crate) use anonymous::SharedWord;
 mod demand;
 mod heap;
 #[cfg(feature = "allocation-audit")]
@@ -29,37 +31,38 @@ const PAGE: usize = 4096;
 const USER_RW: MappingFlags = MappingFlags::USER
     .union(MappingFlags::READ)
     .union(MappingFlags::WRITE);
+enum PageKind {
+    Private,
+    SharedAnon,
+    #[cfg(feature = "disk-shell")]
+    File(shared::FilePage),
+}
+
 struct DataPage {
     physical: PhysAddr,
-    #[cfg(feature = "disk-shell")]
-    file: Option<shared::FilePage>,
+    kind: PageKind,
 }
+
 impl DataPage {
-    fn shared_file(&self) -> bool {
-        #[cfg(feature = "disk-shell")]
-        {
-            self.file.is_some()
-        }
-        #[cfg(not(feature = "disk-shell"))]
-        {
-            false
-        }
+    fn shared_mapping(&self) -> bool {
+        !matches!(self.kind, PageKind::Private)
     }
+
+    // A shared anonymous object's pin is not another resident user leaf.
+    fn leaf_count(page: &Arc<Self>) -> usize {
+        Arc::strong_count(page) - usize::from(matches!(page.kind, PageKind::SharedAnon))
+    }
+
     fn clean_file(&self) -> bool {
         #[cfg(feature = "disk-shell")]
-        {
-            self.file
-                .as_ref()
-                .is_some_and(|page| !page.dirty.load(core::sync::atomic::Ordering::Relaxed))
+        if let PageKind::File(page) = &self.kind {
+            return !page.dirty.load(core::sync::atomic::Ordering::Relaxed);
         }
-        #[cfg(not(feature = "disk-shell"))]
-        {
-            false
-        }
+        false
     }
     fn written(&self) {
         #[cfg(feature = "disk-shell")]
-        if let Some(page) = &self.file {
+        if let PageKind::File(page) = &self.kind {
             page.dirty
                 .store(true, core::sync::atomic::Ordering::Relaxed);
         }
@@ -83,8 +86,7 @@ impl DataPage {
         }
         Arc::try_new(Self {
             physical: virt_to_phys(address.into()),
-            #[cfg(feature = "disk-shell")]
-            file: None,
+            kind: PageKind::Private,
         })
         .map_err(|_| AxError::NoMemory)
     }
@@ -101,7 +103,7 @@ impl Frame {
     fn effective_flags(&self) -> MappingFlags {
         if self.zero
             || self.page.clean_file()
-            || (!self.page.shared_file() && Arc::strong_count(&self.page) > 1)
+            || (!self.page.shared_mapping() && Arc::strong_count(&self.page) > 1)
         {
             self.flags - MappingFlags::WRITE
         } else {
@@ -297,14 +299,16 @@ impl UserMemory {
             .regions
             .try_reserve_exact(self.regions.len())
             .map_err(|_| AxError::NoMemory)?;
-        child.regions.extend_from_slice(&self.regions);
+        child
+            .regions
+            .extend(self.regions.iter().map(regions::Region::inherit));
         Ok(child)
     }
 
     pub fn try_clone_eager(&self) -> AxResult<Self> {
         let mut child = self.child_layout()?;
         for frame in &self.frames {
-            if frame.page.shared_file() {
+            if frame.page.shared_mapping() {
                 child.map_frame(
                     Frame {
                         zero: false,
@@ -343,7 +347,7 @@ impl UserMemory {
                     address: frame.address,
                     flags: frame.flags,
                 },
-                if frame.page.shared_file() {
+                if frame.page.shared_mapping() {
                     frame.effective_flags()
                 } else {
                     frame.flags - MappingFlags::WRITE
@@ -355,7 +359,7 @@ impl UserMemory {
 
     pub fn commit_cow(&mut self) {
         for frame in &self.frames {
-            if !frame.page.shared_file() && frame.flags.contains(MappingFlags::WRITE) {
+            if !frame.page.shared_mapping() && frame.flags.contains(MappingFlags::WRITE) {
                 self.table
                     .protect(frame.address.into(), frame.flags - MappingFlags::WRITE)
                     .expect("owned page must be mapped")
@@ -383,7 +387,7 @@ impl UserMemory {
         let count = self
             .frames
             .iter()
-            .filter(|f| affected(f) && !f.page.shared_file() && Arc::strong_count(&f.page) > 1)
+            .filter(|f| affected(f) && !f.page.shared_mapping() && Arc::strong_count(&f.page) > 1)
             .count();
         let mut prepared = Vec::new();
         let mut reused = 0;
@@ -391,7 +395,7 @@ impl UserMemory {
             .try_reserve_exact(count)
             .map_err(|_| AxError::NoMemory)?;
         for (index, frame) in self.frames.iter().enumerate().filter(|(_, f)| affected(f)) {
-            if frame.page.shared_file() {
+            if frame.page.shared_mapping() {
                 continue;
             }
             if Arc::strong_count(&frame.page) > 1 {

@@ -3,14 +3,17 @@ use crate::{
     memory::UserMemory,
     userspace::{self, Completion},
 };
-use axhal::{context::TrapFrame, paging::MappingFlags};
+use axhal::{context::TrapFrame, paging::MappingFlags, time::monotonic_time_nanos as now};
 use core::sync::atomic::Ordering;
 use kspin::SpinNoIrq;
 use std::{println, sync::Arc};
 
 mod fd;
 mod mapping;
+mod timer;
+mod word;
 pub(crate) use crate::memory::memory_error;
+pub(crate) use timer::init_timer;
 #[cfg(feature = "disk-shell")]
 mod filesystem;
 #[cfg(feature = "disk-shell")]
@@ -36,14 +39,31 @@ struct Process {
     pid: usize,
     parent: usize,
     state: usize,
+    child_deadline: Option<u64>,
     status: i32,
     task: axtask::AxTaskWeak,
     blocked_observed: bool,
+    resources: Option<Resources>,
+    completion: Arc<Completion>,
+}
+
+// A zombie is waitable but owns no user address space, descriptors or cwd.
+// Only the current task's syscall/trap path may assume these are live.
+struct Resources {
     space: UserMemory,
     files: fd::Table,
     #[cfg(feature = "disk-shell")]
     cwd: Arc<easy_fs::Inode>,
-    completion: Arc<Completion>,
+}
+
+impl Process {
+    fn live(&self) -> &Resources {
+        self.resources.as_ref().expect("running process")
+    }
+
+    fn live_mut(&mut self) -> &mut Resources {
+        self.resources.as_mut().expect("running process")
+    }
 }
 static TABLE: SpinNoIrq<[Option<Process>; CAPACITY]> = SpinNoIrq::new([const { None }; CAPACITY]);
 static EVENTS: axtask::WaitQueue = axtask::WaitQueue::new();
@@ -58,7 +78,7 @@ pub(crate) fn with_memory<T>(
         .flatten()
         .find(|p| p.pid == pid)
         .ok_or(mini_abi::ENOSYS)?;
-    action(&mut process.space)
+    action(&mut process.live_mut().space)
 }
 
 /// Copy input without exposing the process table or permitting supervisor pages.
@@ -79,15 +99,15 @@ pub(crate) fn commit_image(
     let process = table.iter_mut().flatten().find(|p| p.pid == pid).unwrap();
     #[cfg(feature = "disk-shell")]
     {
-        let result = process.space.flush_mappings();
+        let result = process.live().space.flush_mappings();
         mapping::rearm(&mut *table);
         result?;
     }
     #[cfg(feature = "disk-shell")]
     let process = table.iter_mut().flatten().find(|p| p.pid == pid).unwrap();
-    let old_root = process.space.page_table_root();
+    let old_root = process.live().space.page_table_root();
     let new_root = prepared.space.page_table_root();
-    let old = core::mem::replace(&mut process.space, prepared.space);
+    let old = core::mem::replace(&mut process.live_mut().space, prepared.space);
     process.name = prepared.name;
     unsafe {
         axtask::replace_current_page_table(new_root);
@@ -96,6 +116,7 @@ pub(crate) fn commit_image(
     *frame = prepared.frame;
     drop(table);
     fd::release(old);
+    word::after_detach();
     Ok((old_root.as_usize(), new_root.as_usize()))
 }
 
@@ -107,6 +128,7 @@ pub(crate) fn memory_state(pid: usize) -> (memory_addr::PhysAddr, usize) {
         .flatten()
         .find(|p| p.pid == pid)
         .unwrap()
+        .live()
         .space
         .page_table_root();
     (root, table.iter().flatten().count())
@@ -125,15 +147,23 @@ pub fn contains(pid: usize) -> bool {
 }
 
 pub fn exited(pid: usize, status: i32) {
+    let _guard = kernel_guard::NoPreemptIrqSave::new();
     let mut released = None;
     let mut table = TABLE.lock();
     if let Some(p) = table.iter_mut().flatten().find(|p| p.pid == pid) {
         #[cfg(feature = "disk-shell")]
-        if let Err(error) = p.space.flush_mappings() {
+        if let Err(error) = p.live().space.flush_on_exit() {
             println!("MINIOS ARCEOS exit writeback pid={pid} error={error}");
             crate::storage::FileMapping::defer_error();
         }
-        released = Some((core::mem::take(&mut p.files), p.space.take_mappings()));
+        // The trap handler runs on the task's kernel stack. Switch both the
+        // active root and the saved context before retiring the user tables.
+        // SAFETY: the global kernel address space owns these mappings for
+        // the entire boot. All registered tasks exit through their own trap.
+        assert_eq!(pid, axtask::current().id().as_u64() as usize);
+        let kernel = axmm::kernel_aspace().lock().page_table_root();
+        unsafe { axtask::replace_current_page_table(kernel) };
+        released = p.resources.take();
         p.state = mini_abi::TASK_ZOMBIE;
         p.status = status;
         println!("MINIOS ARCEOS process exit pid={pid} status={status}");
@@ -145,6 +175,7 @@ pub fn exited(pid: usize, status: i32) {
     mapping::rearm(&mut *table);
     drop(table);
     fd::release(released);
+    word::after_detach();
     collect_orphans();
     EVENTS.notify_all(false);
 }
@@ -186,6 +217,8 @@ fn fork(pid: usize, frame: &TrapFrame) -> isize {
         return mini_abi::EAGAIN;
     };
     let parent = table.iter().flatten().find(|p| p.pid == pid).unwrap();
+    let name = parent.name;
+    let parent = parent.live();
     let prepared = if cfg!(feature = "eager-fork") {
         parent.space.try_clone_eager()
     } else {
@@ -196,7 +229,6 @@ fn fork(pid: usize, frame: &TrapFrame) -> isize {
         Err(_) => return mini_abi::ENOMEM,
     };
     let files = parent.files.clone();
-    let name = parent.name;
     #[cfg(feature = "disk-shell")]
     let cwd = parent.cwd.clone();
     drop(table);
@@ -215,6 +247,7 @@ fn fork(pid: usize, frame: &TrapFrame) -> isize {
             .flatten()
             .find(|p| p.pid == pid)
             .unwrap()
+            .live_mut()
             .space
             .commit_cow();
     }
@@ -224,13 +257,16 @@ fn fork(pid: usize, frame: &TrapFrame) -> isize {
         pid: child,
         parent: pid,
         state: mini_abi::TASK_RUNNING,
+        child_deadline: None,
         status: 0,
         task: Arc::downgrade(&task),
         blocked_observed: false,
-        space,
-        files,
-        #[cfg(feature = "disk-shell")]
-        cwd,
+        resources: Some(Resources {
+            space,
+            files,
+            #[cfg(feature = "disk-shell")]
+            cwd,
+        }),
         completion,
     });
     drop(table);
@@ -263,9 +299,15 @@ fn child_ready(parent: usize, requested: usize) -> bool {
         .any(|p| p.completion.reaped.load(Ordering::Acquire))
 }
 
-fn wait(pid: usize, requested: usize, status: usize, blocking: bool) -> isize {
+enum Wait {
+    Poll,
+    Block,
+    Until(u64),
+}
+
+fn wait(pid: usize, requested: usize, status: usize, mode: Wait) -> isize {
+    let mut table = TABLE.lock();
     loop {
-        let mut table = TABLE.lock();
         let matches =
             |p: &Process| p.parent == pid && (requested == usize::MAX || p.pid == requested);
         if !table.iter().flatten().any(matches) {
@@ -273,6 +315,7 @@ fn wait(pid: usize, requested: usize, status: usize, blocking: bool) -> isize {
         }
         let parent = table.iter().flatten().find(|p| p.pid == pid).unwrap();
         if !parent
+            .live()
             .space
             .can_access(status, 4, MappingFlags::USER | MappingFlags::WRITE)
         {
@@ -289,16 +332,15 @@ fn wait(pid: usize, requested: usize, status: usize, blocking: bool) -> isize {
             let status_value = table[slot].as_ref().unwrap().status;
             let child_pid = table[slot].as_ref().unwrap().pid;
             let parent = table.iter_mut().flatten().find(|p| p.pid == pid).unwrap();
+            let space = &mut parent.live_mut().space;
             let bytes = status_value.to_le_bytes();
             #[cfg(feature = "allocation-audit")]
-            let injected = crate::heap_audit::wait(&mut parent.space, pid, status, &bytes)
-                .or_else(|| crate::cow::audit_write(&mut parent.space, status, Some(&bytes)));
+            let injected = crate::heap_audit::wait(space, pid, status, &bytes)
+                .or_else(|| crate::cow::audit_write(space, status, Some(&bytes)));
             #[cfg(not(feature = "allocation-audit"))]
             let injected: Option<axerrno::AxResult<()>> = None;
-            if let Err(error) =
-                injected.unwrap_or_else(|| parent.space.write_user(status.into(), &bytes))
+            if let Err(error) = injected.unwrap_or_else(|| space.write_user(status.into(), &bytes))
             {
-                parent.state = mini_abi::TASK_RUNNING;
                 let error = memory_error(error);
                 println!(
                     "MINIOS ARCEOS process wait-failed parent={pid} child={child_pid} error={error} zombie=preserved"
@@ -306,12 +348,6 @@ fn wait(pid: usize, requested: usize, status: usize, blocking: bool) -> isize {
                 return error;
             }
             let child = table[slot].take().unwrap();
-            table
-                .iter_mut()
-                .flatten()
-                .find(|p| p.pid == pid)
-                .unwrap()
-                .state = mini_abi::TASK_RUNNING;
             drop(table);
             let result = child.pid;
             println!(
@@ -321,18 +357,26 @@ fn wait(pid: usize, requested: usize, status: usize, blocking: bool) -> isize {
             drop(child);
             return result as isize;
         }
-        if !blocking {
-            return mini_abi::EAGAIN;
-        }
-        table
-            .iter_mut()
-            .flatten()
-            .find(|p| p.pid == pid)
-            .unwrap()
-            .state = mini_abi::TASK_WAITING;
+        // A completed child wins at the locked check, including for a
+        // deadline of zero. Expiry never writes status or removes a child.
+        let deadline = match mode {
+            Wait::Poll => return mini_abi::EAGAIN,
+            Wait::Block => None,
+            Wait::Until(at) if now() >= at => return mini_abi::ETIMEDOUT,
+            Wait::Until(at) => Some(at),
+        };
+        let parent = table.iter_mut().flatten().find(|p| p.pid == pid).unwrap();
+        parent.child_deadline = deadline;
+        parent.state = mini_abi::TASK_WAITING;
         println!("MINIOS ARCEOS process parked parent={pid} target={requested}");
         drop(table);
-        EVENTS.wait_until(|| child_ready(pid, requested));
+        // Recheck the clock under the queue lock too. A tick between
+        // dropping TABLE and joining EVENTS must not be lost.
+        EVENTS.wait_until(|| child_ready(pid, requested) || deadline.is_some_and(|at| now() >= at));
+        table = TABLE.lock();
+        let parent = table.iter_mut().flatten().find(|p| p.pid == pid).unwrap();
+        parent.child_deadline = None;
+        parent.state = mini_abi::TASK_RUNNING;
     }
 }
 
@@ -342,7 +386,7 @@ fn taskinfo(pid: usize, start: usize, buffer: usize, capacity: usize) -> isize {
     }
     let mut table = TABLE.lock();
     let parent = table.iter().flatten().find(|p| p.pid == pid).unwrap();
-    if !parent.space.can_access(
+    if !parent.live().space.can_access(
         buffer,
         capacity * 56,
         MappingFlags::USER | MappingFlags::WRITE,
@@ -376,7 +420,11 @@ fn taskinfo(pid: usize, start: usize, buffer: usize, capacity: usize) -> isize {
         count += 1;
     }
     let parent = table.iter_mut().flatten().find(|p| p.pid == pid).unwrap();
-    if let Err(error) = parent.space.write_user(buffer.into(), &bytes[..count * 56]) {
+    if let Err(error) = parent
+        .live_mut()
+        .space
+        .write_user(buffer.into(), &bytes[..count * 56])
+    {
         return memory_error(error);
     }
     count as isize
@@ -392,17 +440,18 @@ pub fn cow_fault(
         return Ok(false);
     };
     #[cfg(feature = "allocation-audit")]
+    let parent = process.parent;
+    let space = &mut process.live_mut().space;
+    #[cfg(feature = "allocation-audit")]
     if access == (MappingFlags::USER | MappingFlags::WRITE) {
-        if let Some(result) =
-            crate::heap_audit::fault(&mut process.space, process.parent, address, access)
-        {
+        if let Some(result) = crate::heap_audit::fault(space, parent, address, access) {
             return result;
         }
-        if let Some(result) = crate::cow::audit_write(&mut process.space, address, None) {
+        if let Some(result) = crate::cow::audit_write(space, address, None) {
             return result.map(|_| true);
         }
     }
-    process.space.cow_fault(address, access)
+    space.cow_fault(address, access)
 }
 
 pub fn syscall(pid: usize, frame: &TrapFrame, number: usize) -> isize {
@@ -422,12 +471,25 @@ pub fn syscall(pid: usize, frame: &TrapFrame, number: usize) -> isize {
         | mini_abi::READDIRAT
         | mini_abi::READDIR
         | mini_abi::FSTAT
+        | mini_abi::FSYNC
         | mini_abi::STATFS => {
             filesystem::dispatch(pid, number, [frame.regs.a0, frame.regs.a1, frame.regs.a2])
                 .unwrap_or_else(|e| e)
         }
         #[cfg(feature = "disk-io-audit")]
         1101 if [frame.regs.a0, frame.regs.a1, frame.regs.a2] == [2, 0, 0] => crate::pipe::active(),
+        mini_abi::WAIT_WORD | mini_abi::WAKE_WORD if frame.regs.a2 != 0 => mini_abi::EINVAL,
+        mini_abi::MONOTONIC_NS => {
+            if [frame.regs.a0, frame.regs.a1, frame.regs.a2] != [0; 3] {
+                return mini_abi::EINVAL;
+            }
+            isize::try_from(now()).unwrap_or(mini_abi::ERANGE)
+        }
+        mini_abi::WAIT_WORD | mini_abi::WAIT_WORD_UNTIL => {
+            let until = (number == mini_abi::WAIT_WORD_UNTIL).then_some(frame.regs.a2);
+            word::wait(pid, frame.regs.a0, frame.regs.a1, until).unwrap_or_else(|e| e)
+        }
+        mini_abi::WAKE_WORD => word::wake(pid, frame.regs.a0, frame.regs.a1).unwrap_or_else(|e| e),
         mini_abi::PIPE => fd::pipe(pid, frame.regs.a0),
         mini_abi::CLOSE => fd::close(pid, frame.regs.a0),
         mini_abi::DUP2 => fd::dup2(pid, frame.regs.a0, frame.regs.a1),
@@ -443,6 +505,7 @@ pub fn syscall(pid: usize, frame: &TrapFrame, number: usize) -> isize {
             .flatten()
             .find(|p| p.pid == pid)
             .unwrap()
+            .live_mut()
             .space
             .brk(frame.regs.a0),
         mini_abi::FORK => {
@@ -452,18 +515,26 @@ pub fn syscall(pid: usize, frame: &TrapFrame, number: usize) -> isize {
             }
             fork(pid, frame)
         }
-        mini_abi::WAITPID | mini_abi::WAITPID_BLOCK => wait(
-            pid,
-            frame.regs.a0,
-            frame.regs.a1,
-            number == mini_abi::WAITPID_BLOCK,
-        ),
+        mini_abi::WAITPID | mini_abi::WAITPID_BLOCK | mini_abi::WAITPID_UNTIL => {
+            let mode = match number {
+                mini_abi::WAITPID => Wait::Poll,
+                mini_abi::WAITPID_BLOCK => Wait::Block,
+                _ if frame.regs.a2 <= isize::MAX as usize => Wait::Until(frame.regs.a2 as u64),
+                _ => return mini_abi::EINVAL,
+            };
+            wait(pid, frame.regs.a0, frame.regs.a1, mode)
+        }
         mini_abi::VMSTAT => {
             if frame.regs.a1 != core::mem::size_of::<mini_abi::VmInfo>() || frame.regs.a2 != 1 {
                 return mini_abi::EINVAL;
             }
             let mut table = TABLE.lock();
-            let p = table.iter_mut().flatten().find(|p| p.pid == pid).unwrap();
+            let p = table
+                .iter_mut()
+                .flatten()
+                .find(|p| p.pid == pid)
+                .unwrap()
+                .live_mut();
             #[cfg(feature = "allocation-audit")]
             if let Some(result) = crate::heap_audit::vmstat(&mut p.space, pid, frame.regs.a0) {
                 return result.map_or_else(memory_error, |_| 0);
@@ -528,13 +599,16 @@ pub(crate) fn supervise(
             pid,
             parent: 0,
             state: mini_abi::TASK_RUNNING,
+            child_deadline: None,
             status: 0,
             task: Arc::downgrade(&task),
             blocked_observed: false,
-            space,
-            files: fd::standard(),
-            #[cfg(feature = "disk-shell")]
-            cwd: crate::storage::root(),
+            resources: Some(Resources {
+                space,
+                files: fd::standard(),
+                #[cfg(feature = "disk-shell")]
+                cwd: crate::storage::root(),
+            }),
             completion: completion.clone(),
         });
         drop(table);
@@ -662,6 +736,7 @@ fn audit_fork(pid: usize, frame: &TrapFrame) -> Option<isize> {
         .flatten()
         .find(|p| p.pid == pid)
         .unwrap()
+        .live()
         .space
         .snapshot();
     let before = userspace::resources();
@@ -685,6 +760,7 @@ fn audit_fork(pid: usize, frame: &TrapFrame) -> Option<isize> {
             .flatten()
             .find(|p| p.pid == pid)
             .unwrap()
+            .live()
             .space
             .matches_snapshot(&snapshot)
     );

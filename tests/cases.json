@@ -222,11 +222,14 @@
     ],
     "ordered": [
       "mini-os> help",
-      "help history shutdown; cd [PATH]; pwd; ls [PATH] ps free df; mkdir PATH...; rmdir PATH...; rm NAME...; cat [file] | upper | wc; < input, > truncate, >> append",
+      "help history shutdown; cd [PATH]; sync FILE; pwd; ls [PATH] ps free df; mkdir PATH...; rmdir PATH...; rm NAME...; cat [file] | upper | wc; < input, > truncate, >> append",
       "USER hello sum=30",
       "[fault] fault",
       "USER hello sum=30",
       "[shell] line too long",
+      "mini-os> sync note.txt\n[shell] synced note.txt\n",
+      "mini-os> sync absent\n[shell] sync: absent: -2 (ENOENT)\n",
+      "mini-os> sync\n[shell] usage: sync FILE\n",
       "RESULT T12 session-complete"
     ],
     "counts": {
@@ -237,7 +240,7 @@
       "KERNEL PANIC"
     ],
     "timeout": 40,
-    "stdin": "help\n\nhello\nsum 10 20\nsum nope 20\nsum 9223372036854775807 1\nsum\ncat missing.txt\nwritefile note.txt hello\ncat note.txt\nwritefile quote.txt 'hello quoted world'\ncat quote.txt\nwritefile utf8.txt \"你好 world\"\ncat utf8.txt\nwritefile empty.txt ''\nwritefile edited.txt \"你好\b世界\"\ncat edited.txt\nfscheck\ncapacity\nls\nps\nfree\nhistory\nhello\u001b[A\nwritefile 'unterminated\nsum 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16\nbadelf\ndata.txt\nunknown\nfault\nhello\nsum 10 21\b0\n{long_line}\nhelp\nshutdown\n"
+    "stdin": "help\n\nhello\nsum 10 20\nsum nope 20\nsum 9223372036854775807 1\nsum\ncat missing.txt\nwritefile note.txt hello\ncat note.txt\nwritefile quote.txt 'hello quoted world'\ncat quote.txt\nwritefile utf8.txt \"你好 world\"\ncat utf8.txt\nwritefile empty.txt ''\nwritefile edited.txt \"你好\b世界\"\ncat edited.txt\nfscheck\ncapacity\nls\nps\nfree\nhistory\nhello\u001b[A\nwritefile 'unterminated\nsum 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16\nbadelf\ndata.txt\nunknown\nfault\nhello\nsum 10 21\b0\n{long_line}\nhelp\nsync note.txt\nsync absent\nsync\nshutdown\n"
   },
   "T13": {
     "required": [

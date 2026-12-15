@@ -1,6 +1,6 @@
 # 中文教程索引
 
-本教程用原教学内核讲解 00—21 章和 L01—L19 实验。[L20](../labs/L20/README.md) 用 ArceOS 版验证断电恢复。复现课程请用[教学内核手册](teaching-kernel.md)。要在 ArceOS 上运行同一套用户程序，请看[双内核源码导航](architecture.md)和[迁移入口](../migration/arceos/README.md)。
+本教程用原教学内核讲解 00—21 章和 L01—L19 实验。[L20](../labs/L20/README.md) 用 ArceOS 版验证断电恢复，[L21](../labs/L21/README.md) 用共享页和阻塞等待完成双向通信，[L22](../labs/L22/README.md) 给父进程的等待加上期限。复现课程请用[教学内核手册](teaching-kernel.md)。要在 ArceOS 上运行同一套用户程序，请看[双内核源码导航](architecture.md)和[迁移入口](../migration/arceos/README.md)。
 
 M1 解释基础和启动，M2 解释用户程序与调度，M3 解释页、进程、文件与用户 shell；v0.4 增加使用与稳健性改进练习。命令在仓库根目录的 Linux/WSL2 终端执行；M3 的 `mini-os>` 才接受用户命令，M1/M2 没有交互 shell。基础章用宿主测试解释 Rust 和纯逻辑。第一次复现读[快速开始](quickstart.md)。
 
@@ -67,5 +67,7 @@ git worktree add --detach ../mini-os-M1 v0.1.0
 | [L18：独立实现阻塞 waitpid](../labs/L18/README.md) | 本地 `ba2795a` 固定完整提交 | starter / solution；登记、完成、失败写回保留与 idle 解释 |
 | [L19：位图与块归属一致性](../labs/L19/README.md) | `3e77d98` 工具基线及当前实验脚本 | 独立算法、八项验收、三种临时镜像损坏观察 |
 | [L20：在日志重放途中再次停机](../labs/L20/README.md) | ArceOS 日志盘与当前实验脚本 | 独立实现恢复计划、逐步中断、对照 7 组 QEMU 证据 |
+| [L21：共享内存中的请求与回复](../labs/L21/README.md) | ArceOS 无盘 Shell | 用 Rust 实现阶段发布和等待，验证 32 轮交接并解释最后一次唤醒 |
+| [L22：限时等待子进程](../labs/L22/README.md) | ArceOS 进程管理 | 接通时钟中断与等待队列，验证超时、重试和退出状态的归属 |
 
 L09—L15 为有界观察与解释实验，参考答案各在其 solution.md；不会要求读者一次补完整页表或驱动。L16/L17 的 starter/solution 补丁分别练习引号解析和资源限额，详见 [v0.4 使用说明](updates-v04.md)。当前 `make host-test` 运行纯逻辑、文件/更新、运行器、构建产物和 L19、L20 参考解答回归；`make test` 按当前 cases.json 运行 T01—T41 与 P01，共42场景。结果仍须以自己实际输出为准。旧 M2 的物理槽位与区间检查不包含 Sv39 隔离，阅读时不要混用当前源码。

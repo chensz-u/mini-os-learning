@@ -31,7 +31,7 @@ def session(command, log, commands, timeout=60):
     return exchange(command, log, [(b'mini-os> ', cmd.encode() + b'\n') for cmd in commands], timeout)
 
 
-def exchange(command, log, steps, timeout):
+def exchange(command, log, steps, timeout, *, before_send=None):
     """Send each byte payload once its preceding guest marker arrives."""
     result = bytearray()
     offset = 0
@@ -58,6 +58,8 @@ def exchange(command, log, steps, timeout):
                         if at < 0:
                             break
                         offset = at + len(marker)
+                        if before_send is not None:
+                            before_send()
                         child.stdin.write(payload)
                         sent += 1
             status = child.wait(timeout=max(0.1, deadline - time.monotonic()))
@@ -70,7 +72,16 @@ def exchange(command, log, steps, timeout):
     return bytes(result).decode('utf-8', errors='replace').replace('\r', '')
 
 
+RELAY_REPORT = 'vmstat relay rounds=32 phase=64 sum=11440 released=1'
+SHARE_REPORT = 'vmstat share initial=41 shared=42 private=41 second=7 resident=10/11 released=3'
+
+
 PROGRAMS = {
+    'vmstat share': (SHARE_REPORT, [0]),
+    'vmstat relay': (RELAY_REPORT, [0]),
+    'vmstat wait 40': (None, [0]),
+    'vmstat wait 0': ('vmstat wait: -22 (EINVAL)', [1]),
+    'vmstat wait 5001': ('vmstat wait: -22 (EINVAL)', [1]),
     'sum 19 23': ('sum=42', [0]),
     'sum -5 8 | upper': ('SUM=3', [0, 0]),
     'sum 19 23 | upper | wc': ('bytes=7 lines=1', [0, 0, 0]),
@@ -102,6 +113,14 @@ def verify(text, commands, programs=PROGRAMS, *, sync_error=None, exec_errors=No
             raise AssertionError('help output missing')
         if cmd in programs:
             expected, statuses = programs[cmd]
+            if cmd == 'vmstat wait 40':
+                reports = [line for line in tail.splitlines() if line.startswith('vmstat wait ')]
+                timed = re.fullmatch(
+                    r'vmstat wait ms=40 elapsed_ns=([1-9]\d*) result=-110 \(ETIMEDOUT\) stale=0 released=1',
+                    reports[0]) if len(reports) == 1 else None
+                if not timed or int(timed[1]) < 40_000_000:
+                    raise AssertionError(f'{cmd}: missing, duplicate or early timeout: {reports}')
+                expected = reports[0]
             if expected and tail.splitlines().count(expected) != 1:
                 raise AssertionError(f'{cmd}: incorrect program output')
             stages = re.findall(r'^\[shell\] stage=(\d+) child=(\d+) exit=(-?\d+)$', tail, re.M)
@@ -125,6 +144,19 @@ def verify(text, commands, programs=PROGRAMS, *, sync_error=None, exec_errors=No
                         raise AssertionError(f'{cmd}: missing exec for child {pid}')
                     exec_record = executed[0]
                 events = [fork, exec_record, finished, waited, f'[shell] stage={stage} child={pid} exit={status}']
+                code = {'vmstat share': 42, 'vmstat relay': 64, 'vmstat wait 40': 71}.get(cmd)
+                if code is not None:
+                    writers = re.findall(rf'^MINIOS ARCEOS process fork parent={pid} child=([1-9]\d*) mode=cow$', tail, re.M)
+                    if len(writers) != 1 or writers[0] in seen:
+                        raise AssertionError(f'{cmd}: expected one new writer')
+                    writer = writers[0]
+                    seen.add(writer)
+                    events[2:2] = [
+                        f'MINIOS ARCEOS process fork parent={pid} child={writer} mode=cow',
+                        f'MINIOS ARCEOS process exit pid={writer} status={code}',
+                        f'MINIOS ARCEOS process waited parent={pid} child={writer} status={code}',
+                        expected,
+                    ]
                 lines = tail.splitlines()
                 if any(lines.count(event) != 1 for event in events):
                     raise AssertionError(f'{cmd}: incomplete lifecycle for {pid}')

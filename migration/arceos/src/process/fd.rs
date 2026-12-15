@@ -34,7 +34,12 @@ pub(super) fn io(pid: usize, op: usize, fd: usize, address: usize, size: usize) 
     };
     let handle = {
         let table = TABLE.lock();
-        let p = table.iter().flatten().find(|p| p.pid == pid).unwrap();
+        let p = table
+            .iter()
+            .flatten()
+            .find(|p| p.pid == pid)
+            .unwrap()
+            .live();
         // The original READ ABI validates the destination before the descriptor,
         // including zero-length calls whose address lies outside user space.
         if op == mini_abi::READ
@@ -65,7 +70,12 @@ pub(super) fn io(pid: usize, op: usize, fd: usize, address: usize, size: usize) 
 
 pub(super) fn pipe(pid: usize, address: usize) -> isize {
     let mut table = TABLE.lock();
-    let p = table.iter_mut().flatten().find(|p| p.pid == pid).unwrap();
+    let p = table
+        .iter_mut()
+        .flatten()
+        .find(|p| p.pid == pid)
+        .unwrap()
+        .live_mut();
     let mut free = (3..p.files.len()).filter(|&i| p.files[i].is_none());
     let (Some(a), Some(b)) = (free.next(), free.next()) else {
         return mini_abi::EMFILE;
@@ -96,7 +106,12 @@ pub(super) fn release<T>(entries: T) {
 pub(super) fn close(pid: usize, fd: usize) -> isize {
     let old = {
         let mut table = TABLE.lock();
-        let p = table.iter_mut().flatten().find(|p| p.pid == pid).unwrap();
+        let p = table
+            .iter_mut()
+            .flatten()
+            .find(|p| p.pid == pid)
+            .unwrap()
+            .live_mut();
         p.files.get_mut(fd).and_then(Option::take)
     };
     if old.is_none() {
@@ -114,7 +129,12 @@ pub(super) fn close(pid: usize, fd: usize) -> isize {
 
 pub(super) fn dup2(pid: usize, source: usize, target: usize) -> isize {
     let mut table = TABLE.lock();
-    let p = table.iter_mut().flatten().find(|p| p.pid == pid).unwrap();
+    let p = table
+        .iter_mut()
+        .flatten()
+        .find(|p| p.pid == pid)
+        .unwrap()
+        .live_mut();
     let Some(handle) = p.files.get(source).cloned().flatten() else {
         return mini_abi::EBADF;
     };

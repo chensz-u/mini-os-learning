@@ -466,6 +466,19 @@ pub fn check_close() -> Result<(), isize> {
     Ok(())
 }
 
+/// Report a final inode reclamation failure to this munmap without
+/// consuming an earlier exit error. The single-hart process table lock
+/// serializes this nonblocking scope with other file operations.
+#[cfg(feature = "mapped-pages")]
+pub fn release_mappings(release: impl FnOnce() -> Result<(), isize>) -> Result<(), isize> {
+    let pending = DEFERRED_IO_ERROR.swap(false, Ordering::Relaxed);
+    let result = release().and_then(|()| check_close());
+    if pending {
+        FileMapping::defer_error();
+    }
+    result
+}
+
 pub fn try_sync() -> Result<(), isize> {
     let pending = check_close();
     if let Some(root) = mounted_root() {
@@ -483,11 +496,12 @@ static REGISTRY: Mutex<[Option<Weak<FileObject>>; 128]> = Mutex::new([const { No
 #[cfg(feature = "file-probe")]
 static RECLAIMS: AtomicUsize = AtomicUsize::new(0);
 /// The VM owns the resident pages. VFS only borrows the cache while copying
-/// a completed read or reflecting a successful positional write.
+/// a completed read or reflecting bytes accepted by the block cache.
 #[cfg(feature = "mapped-pages")]
 pub trait MappedPages: core::any::Any + Send + Sync {
     fn overlay(&self, offset: usize, bytes: &mut [u8]);
     fn update(&self, offset: usize, bytes: &[u8], old_size: usize);
+    fn writeback(&self) -> Result<(), isize>;
 }
 
 #[cfg(feature = "mapped-pages")]
@@ -819,6 +833,13 @@ impl FileMapping {
 }
 
 impl OpenFile {
+    /// fsync works on existing opens, including write-only descriptors. Pin
+    /// the cache briefly so the descriptor lock is released before writeback.
+    #[cfg(feature = "mapped-pages")]
+    pub fn mapped_pages(&self) -> Option<Arc<dyn MappedPages>> {
+        self.object.cache()
+    }
+
     pub fn stat(&self) -> Result<mini_abi::FileStat, isize> {
         Ok(mini_abi::FileStat {
             version: 1,
@@ -895,15 +916,18 @@ impl OpenFile {
                 return Err(mini_abi::ENOSPC);
             }
         }
+        // The block cache can accept data before the device reports EIO.
+        // Reflect that prefix without advancing the cursor on a failed call.
         let size = self
             .object
             .inode
-            .try_write_at(start, bytes)
+            .try_write_at_with(start, bytes, |_written| {
+                #[cfg(feature = "mapped-pages")]
+                if let Some(cache) = self.object.cache() {
+                    cache.update(start, &bytes[.._written], old_size);
+                }
+            })
             .map_err(errno)?;
-        #[cfg(feature = "mapped-pages")]
-        if let Some(cache) = self.object.cache() {
-            cache.update(start, &bytes[..size], old_size);
-        }
         self.offset = start + size;
         Ok(size)
     }
