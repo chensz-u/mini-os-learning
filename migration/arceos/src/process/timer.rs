@@ -1,5 +1,5 @@
 //! Single periodic IRQ shared by word waits and child waits on RV64 virt.
-use super::{EVENTS, TABLE, word};
+use super::{CAPACITY, State, TABLE, notify, word};
 use axhal::time::monotonic_time_nanos as now;
 use kspin::SpinNoIrq;
 
@@ -22,19 +22,15 @@ fn tick() {
     let at = now();
     word::expire(at);
 
-    // Only eight process slots. Disarm all due alarms under TABLE but
-    // release it before acquiring EVENTS (wait_until uses the reverse order).
-    let mut due = false;
+    let mut due = [false; CAPACITY];
     {
         let mut table = TABLE.lock();
-        for p in table.iter_mut().flatten() {
-            if p.child_deadline.is_some_and(|t| at >= t) {
-                p.child_deadline = None;
-                due = true;
+        for (slot, wake) in table.slots.iter_mut().zip(&mut due) {
+            let Some(p) = slot else { continue };
+            if let State::WaitingChild { deadline, .. } = &mut p.state {
+                *wake = deadline.take_if(|t| at >= *t).is_some();
             }
         }
     }
-    if due {
-        EVENTS.notify_all(false);
-    }
+    notify(due);
 }

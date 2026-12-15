@@ -8,11 +8,7 @@ use std::{sync::Arc, vec::Vec};
 
 pub(crate) fn read_program(pid: usize, path: &str) -> Result<Vec<u8>, isize> {
     let table = TABLE.lock();
-    let p = table
-        .iter()
-        .flatten()
-        .find(|p| p.pid == pid)
-        .ok_or(ENOSYS)?;
+    let p = table.get(pid).ok_or(ENOSYS)?;
     storage::read_program_at(&p.live().cwd, path)
 }
 
@@ -78,11 +74,8 @@ pub(super) fn file_io(
 
 pub(super) fn dispatch(pid: usize, op: usize, [a, b, c]: [usize; 3]) -> Result<isize, isize> {
     let mut table = TABLE.lock();
-    let index = table
-        .iter()
-        .position(|p| p.as_ref().is_some_and(|p| p.pid == pid))
-        .ok_or(ENOSYS)?;
-    let p = table[index].as_mut().unwrap().live_mut();
+    let index = table.position(|p| p.pid == pid).ok_or(ENOSYS)?;
+    let p = table.slots[index].as_mut().unwrap().live_mut();
     let cwd = p.cwd.clone();
     let mut bytes = [0; 255];
     match op {
@@ -114,6 +107,7 @@ pub(super) fn dispatch(pid: usize, op: usize, [a, b, c]: [usize; 3]) -> Result<i
                 UNLINK => storage::unlink_at(&cwd, name)?,
                 _ => storage::rmdir_at(&cwd, name, |inode| {
                     table
+                        .slots
                         .iter()
                         .flatten()
                         .filter_map(|proc| proc.resources.as_ref())
@@ -131,7 +125,7 @@ pub(super) fn dispatch(pid: usize, op: usize, [a, b, c]: [usize; 3]) -> Result<i
                 let result = pages.writeback();
                 // A later page may fail after earlier pages became clean.
                 // Restore write tracking in every alias before returning.
-                super::mapping::rearm(&mut *table);
+                table.rearm();
                 result?;
             }
             // Even a clean file must retry a previously failed barrier.
@@ -216,6 +210,7 @@ pub(super) fn dispatch(pid: usize, op: usize, [a, b, c]: [usize; 3]) -> Result<i
             }
             p.space.prepare_write(a, b).map_err(memory_error)?;
             let count = table
+                .slots
                 .iter()
                 .flatten()
                 .filter_map(|p| p.resources.as_ref())
@@ -228,7 +223,7 @@ pub(super) fn dispatch(pid: usize, op: usize, [a, b, c]: [usize; 3]) -> Result<i
                 assert!(size_of::<FsInfo>() == 112);
             }
             let raw = unsafe { core::slice::from_raw_parts(core::ptr::addr_of!(info).cast(), 112) };
-            table[index]
+            table.slots[index]
                 .as_mut()
                 .unwrap()
                 .live_mut()

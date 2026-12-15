@@ -1,6 +1,6 @@
 //! One registration per single-threaded process. A registration belongs to
 //! the shared object and byte offset, never to a particular virtual address.
-use super::{CAPACITY, TABLE, wait_io, with_memory};
+use super::{CAPACITY, TABLE, WAITERS, notify, wait_io, with_memory};
 use crate::memory::SharedWord;
 use axhal::time::monotonic_time_nanos as now;
 use kspin::SpinNoIrq;
@@ -83,19 +83,6 @@ impl Pending {
     }
 }
 
-// A per-slot queue lets a wake leave every unselected task asleep. The
-// process cannot be reaped or move to another slot while inside wait_io.
-static QUEUES: [axtask::WaitQueue; CAPACITY] = [const { axtask::WaitQueue::new() }; CAPACITY];
-
-fn notify(selected: [bool; CAPACITY]) {
-    // Never hold PENDING across notify: wait_until locks the queue first.
-    for (queue, ready) in QUEUES.iter().zip(selected) {
-        if ready {
-            queue.notify_one(false);
-        }
-    }
-}
-
 /// An explicit wake has already removed its registration, so it wins
 /// over a later peer detach, even if the waiter has not run yet.
 pub(super) fn after_detach() {
@@ -121,12 +108,13 @@ pub(super) fn wait(
         // Single hart: a peer cannot store or wake between comparison and
         // registration while TABLE masks interrupts and preemption.
         let table = TABLE.lock();
-        let (slot, process) = table
-            .iter()
-            .enumerate()
-            .find_map(|(i, p)| p.as_ref().filter(|p| p.pid == pid).map(|p| (i, p)))
-            .expect("current process");
-        let word = process.live().space.shared_word(address)?;
+        let slot = table.position(|p| p.pid == pid).expect("current process");
+        let word = table.slots[slot]
+            .as_ref()
+            .unwrap()
+            .live()
+            .space
+            .shared_word(address)?;
         if word.load() != expected {
             return Err(EAGAIN);
         }
@@ -144,7 +132,7 @@ pub(super) fn wait(
         slot
     };
 
-    wait_io(pid, &QUEUES[slot], || {
+    wait_io(pid, &WAITERS[slot], || {
         PENDING.lock().results[slot].is_some()
     });
     let status = PENDING.lock().results[slot].take().expect("completed wait");
