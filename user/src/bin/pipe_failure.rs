@@ -239,6 +239,23 @@ fn cow_pipe_buffer() {
     assert_eq!(&buffer, b"PPPP");
 }
 
+fn wait_for_readers(children: &[usize]) {
+    let mut tasks = [TaskInfo::default(); 8];
+    for _ in 0..128 {
+        let n = syscall(TASKINFO, [0, tasks.as_mut_ptr() as usize, tasks.len()]);
+        assert_eq!(n, children.len() as isize + 1);
+        let live = &tasks[..n as usize];
+        if children.iter().all(|pid| {
+            live.iter()
+                .any(|t| t.pid == *pid && t.state == TASK_WAITING)
+        }) {
+            return;
+        }
+        yield_now();
+    }
+    panic!("startup gate: readers did not all block");
+}
+
 fn saturated_launch_gate() {
     let base = snapshot();
     println!("USER pipe startup-gate begin blockers=6");
@@ -259,17 +276,7 @@ fn saturated_launch_gate() {
         *slot = child as usize;
     }
     assert_eq!(close(release[0]), 0);
-    yield_now();
-    let mut tasks = [TaskInfo::default(); 8];
-    let count = syscall(TASKINFO, [0, tasks.as_mut_ptr() as usize, 8]);
-    assert_eq!(count, 7);
-    assert_eq!(
-        tasks[..count as usize]
-            .iter()
-            .filter(|task| task.state == TASK_WAITING)
-            .count(),
-        6
-    );
+    wait_for_readers(&children);
     println!("USER pipe startup-gate all-waiting=6");
     let pipeline =
         learning_core::pipeline::Pipeline::parse("gateprobe a|gateprobe b|gateprobe c|gateprobe d")
