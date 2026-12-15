@@ -63,12 +63,15 @@ pub extern "C" fn main(_: usize, _: usize) -> i32 {
     assert!((1..=64).contains(&rounds));
     let fd = open("fd-data.txt", 512 | 1024 | 2);
     assert_eq!(fd, 3);
+    assert_eq!(syscall(WRITE, [fd as usize, usize::MAX, 0]), 0);
+    assert_eq!(syscall(WRITE, [fd as usize, usize::MAX, 1]), EFAULT);
     assert_eq!(write(fd as usize, b"abcdef"), 6);
     assert_eq!(close(fd as usize), 0);
     // Warm a real successful exec and all its program blocks before the baseline.
     exec_phase();
     let program = open("fd_exec_check", 0);
     assert_eq!(program, 3);
+    assert_eq!(syscall(WRITE, [program as usize, usize::MAX, 0]), EBADF);
     let mut bytes = [0u8; 512];
     loop {
         let n = read(program as usize, &mut bytes);

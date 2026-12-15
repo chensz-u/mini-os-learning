@@ -122,6 +122,9 @@ impl Endpoint {
         if self.read {
             return mini_abi::EBADF;
         }
+        if size == 0 {
+            return 0;
+        }
         let count = size.min(CAPACITY);
         let mut bytes = [0; CAPACITY];
         if let Err(errno) = process::with_memory(pid, |space| {
@@ -133,9 +136,6 @@ impl Endpoint {
                 .map_err(process::memory_error)
         }) {
             return errno;
-        }
-        if count == 0 {
-            return 0;
         }
         let pipe = &self.pipe;
         loop {

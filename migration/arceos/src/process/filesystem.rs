@@ -52,6 +52,9 @@ pub(super) fn file_io(
             if !file.writable() {
                 return Err(EBADF);
             }
+            if size == 0 {
+                return Ok(0);
+            }
             MappingFlags::READ
         };
         if !space.can_access(address, size, MappingFlags::USER | flags) {
