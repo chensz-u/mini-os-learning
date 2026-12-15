@@ -1,17 +1,18 @@
 --- a/migration/arceos/src/process.rs
 +++ b/migration/arceos/src/process.rs
-@@ -364,4 +364,4 @@
+@@ -354,4 +354,4 @@
              Wait::Block => None,
 -            Wait::Until(at) if now() >= at => return mini_abi::ETIMEDOUT,
 -            Wait::Until(at) => Some(at),
 +            // L22: distinguish an expired deadline from one we must arm.
 +            Wait::Until(_at) => return mini_abi::ETIMEDOUT,
          };
-@@ -372,5 +372,4 @@
+@@ -363,6 +363,4 @@
          drop(table);
--        // Recheck the clock under the queue lock too. A tick between
--        // dropping TABLE and joining EVENTS must not be lost.
--        EVENTS.wait_until(|| child_ready(pid, requested) || deadline.is_some_and(|at| now() >= at));
+-        // Either event can arrive between unlocking the table and joining the queue.
+-        WAITERS[caller].wait_until(|| {
+-            TABLE.lock().position(ready).is_some() || deadline.is_some_and(|at| now() >= at)
+-        });
 +        // L22: include expiry in the queue predicate.
-+        EVENTS.wait_until(|| child_ready(pid, requested));
++        WAITERS[caller].wait_until(|| TABLE.lock().position(ready).is_some());
          table = TABLE.lock();

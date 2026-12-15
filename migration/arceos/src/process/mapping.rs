@@ -52,24 +52,22 @@ fn mmap(p: &mut Resources, frame: &TrapFrame) -> Result<usize, isize> {
 }
 
 #[cfg(feature = "disk-shell")]
-pub(super) fn rearm(table: &mut [Option<super::Process>]) {
-    for p in table
-        .iter_mut()
-        .flatten()
-        .filter_map(|p| p.resources.as_mut())
-    {
-        p.space.rearm_clean();
+impl super::ProcessTable {
+    pub(super) fn rearm(&mut self) {
+        for live in self
+            .slots
+            .iter_mut()
+            .flatten()
+            .filter_map(|p| p.resources.as_mut())
+        {
+            live.space.rearm_clean();
+        }
     }
 }
 
 pub(super) fn dispatch(pid: usize, frame: &TrapFrame, number: usize) -> Result<isize, isize> {
     let mut table = TABLE.lock();
-    let p = table
-        .iter_mut()
-        .flatten()
-        .find(|p| p.pid == pid)
-        .unwrap()
-        .live_mut();
+    let p = table.current_mut(pid).live_mut();
     let r = &frame.regs;
     match number {
         mini_abi::MMAP => return mmap(p, frame).map(|addr| addr as isize),
@@ -77,13 +75,13 @@ pub(super) fn dispatch(pid: usize, frame: &TrapFrame, number: usize) -> Result<i
         #[cfg(feature = "disk-shell")]
         mini_abi::MSYNC if r.a2 == mini_abi::MS_SYNC => {
             let result = p.space.sync_mapped(r.a0, r.a1);
-            rearm(&mut *table);
+            table.rearm();
             result?;
         }
         mini_abi::MADVISE if r.a2 == mini_abi::MADV_DONTNEED => {
             let result = p.space.discard(r.a0, r.a1);
             #[cfg(feature = "disk-shell")]
-            rearm(&mut *table);
+            table.rearm();
             result?;
         }
         mini_abi::MPROTECT => p.space.protect(r.a0, r.a1, mapping_write(r.a2)?)?,
@@ -97,7 +95,7 @@ pub(super) fn dispatch(pid: usize, frame: &TrapFrame, number: usize) -> Result<i
                 Ok(())
             });
             #[cfg(feature = "disk-shell")]
-            rearm(&mut *table);
+            table.rearm();
             // A final inode reclamation error can follow a committed unmap.
             super::word::after_detach();
             result?;

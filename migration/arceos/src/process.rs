@@ -4,6 +4,7 @@ use crate::{
     userspace::{self, Completion},
 };
 use axhal::{context::TrapFrame, paging::MappingFlags, time::monotonic_time_nanos as now};
+#[cfg(feature = "allocation-audit")]
 use core::sync::atomic::Ordering;
 use kspin::SpinNoIrq;
 use std::{println, sync::Arc};
@@ -34,13 +35,21 @@ pub(crate) fn program_name(path: &str) -> [u8; 32] {
     bytes
 }
 
+enum State {
+    Running,
+    Waiting,
+    WaitingChild {
+        target: usize,
+        deadline: Option<u64>,
+    },
+    Zombie,
+}
+
 struct Process {
     name: [u8; 32],
     pid: usize,
     parent: usize,
-    state: usize,
-    child_deadline: Option<u64>,
-    status: i32,
+    state: State,
     task: axtask::AxTaskWeak,
     blocked_observed: bool,
     resources: Option<Resources>,
@@ -57,6 +66,10 @@ struct Resources {
 }
 
 impl Process {
+    fn matches_child(&self, parent: usize, target: usize) -> bool {
+        self.parent == parent && (target == usize::MAX || self.pid == target)
+    }
+
     fn live(&self) -> &Resources {
         self.resources.as_ref().expect("running process")
     }
@@ -65,19 +78,57 @@ impl Process {
         self.resources.as_mut().expect("running process")
     }
 }
-static TABLE: SpinNoIrq<[Option<Process>; CAPACITY]> = SpinNoIrq::new([const { None }; CAPACITY]);
-static EVENTS: axtask::WaitQueue = axtask::WaitQueue::new();
+
+struct ProcessTable {
+    slots: [Option<Process>; CAPACITY],
+}
+
+impl ProcessTable {
+    fn current(&self, pid: usize) -> &Process {
+        self.get(pid).expect("current process")
+    }
+
+    fn current_mut(&mut self, pid: usize) -> &mut Process {
+        self.get_mut(pid).expect("current process")
+    }
+
+    fn position(&self, matches: impl Fn(&Process) -> bool) -> Option<usize> {
+        self.slots
+            .iter()
+            .position(|p| p.as_ref().is_some_and(&matches))
+    }
+
+    fn get(&self, pid: usize) -> Option<&Process> {
+        self.slots.iter().flatten().find(|p| p.pid == pid)
+    }
+
+    fn get_mut(&mut self, pid: usize) -> Option<&mut Process> {
+        self.slots.iter_mut().flatten().find(|p| p.pid == pid)
+    }
+}
+
+static TABLE: SpinNoIrq<ProcessTable> = SpinNoIrq::new(ProcessTable {
+    slots: [const { None }; CAPACITY],
+});
+// A single-threaded process can wait on a word or a child, never both.
+// Its slot stays occupied until the wait returns.
+static WAITERS: [axtask::WaitQueue; CAPACITY] = [const { axtask::WaitQueue::new() }; CAPACITY];
+
+fn notify(selected: [bool; CAPACITY]) {
+    // wait_until takes the queue lock first. Release TABLE / PENDING before notifying.
+    for (queue, ready) in WAITERS.iter().zip(selected) {
+        if ready {
+            queue.notify_one(false);
+        }
+    }
+}
 
 pub(crate) fn with_memory<T>(
     pid: usize,
     action: impl FnOnce(&mut UserMemory) -> Result<T, isize>,
 ) -> Result<T, isize> {
     let mut table = TABLE.lock();
-    let process = table
-        .iter_mut()
-        .flatten()
-        .find(|p| p.pid == pid)
-        .ok_or(mini_abi::ENOSYS)?;
+    let process = table.get_mut(pid).ok_or(mini_abi::ENOSYS)?;
     action(&mut process.live_mut().space)
 }
 
@@ -96,15 +147,13 @@ pub(crate) fn commit_image(
 ) -> Result<(usize, usize), isize> {
     let _guard = kernel_guard::NoPreemptIrqSave::new();
     let mut table = TABLE.lock();
-    let process = table.iter_mut().flatten().find(|p| p.pid == pid).unwrap();
     #[cfg(feature = "disk-shell")]
     {
-        let result = process.live().space.flush_mappings();
-        mapping::rearm(&mut *table);
+        let result = table.current(pid).live().space.flush_mappings();
+        table.rearm();
         result?;
     }
-    #[cfg(feature = "disk-shell")]
-    let process = table.iter_mut().flatten().find(|p| p.pid == pid).unwrap();
+    let process = table.current_mut(pid);
     let old_root = process.live().space.page_table_root();
     let new_root = prepared.space.page_table_root();
     let old = core::mem::replace(&mut process.live_mut().space, prepared.space);
@@ -123,34 +172,23 @@ pub(crate) fn commit_image(
 #[cfg(feature = "allocation-audit")]
 pub(crate) fn memory_state(pid: usize) -> (memory_addr::PhysAddr, usize) {
     let table = TABLE.lock();
-    let root = table
-        .iter()
-        .flatten()
-        .find(|p| p.pid == pid)
-        .unwrap()
-        .live()
-        .space
-        .page_table_root();
-    (root, table.iter().flatten().count())
+    let root = table.current(pid).live().space.page_table_root();
+    (root, table.slots.iter().flatten().count())
 }
 
 pub fn is_root(pid: usize) -> bool {
-    TABLE
-        .lock()
-        .iter()
-        .flatten()
-        .any(|p| p.pid == pid && p.parent == 0)
+    TABLE.lock().get(pid).is_some_and(|p| p.parent == 0)
 }
 
 pub fn contains(pid: usize) -> bool {
-    TABLE.lock().iter().flatten().any(|p| p.pid == pid)
+    TABLE.lock().get(pid).is_some()
 }
 
 pub fn exited(pid: usize, status: i32) {
     let _guard = kernel_guard::NoPreemptIrqSave::new();
     let mut released = None;
     let mut table = TABLE.lock();
-    if let Some(p) = table.iter_mut().flatten().find(|p| p.pid == pid) {
+    if let Some(p) = table.get_mut(pid) {
         #[cfg(feature = "disk-shell")]
         if let Err(error) = p.live().space.flush_on_exit() {
             println!("MINIOS ARCEOS exit writeback pid={pid} error={error}");
@@ -164,59 +202,67 @@ pub fn exited(pid: usize, status: i32) {
         let kernel = axmm::kernel_aspace().lock().page_table_root();
         unsafe { axtask::replace_current_page_table(kernel) };
         released = p.resources.take();
-        p.state = mini_abi::TASK_ZOMBIE;
-        p.status = status;
+        p.state = State::Zombie;
         println!("MINIOS ARCEOS process exit pid={pid} status={status}");
-        for child in table.iter_mut().flatten().filter(|p| p.parent == pid) {
+        for child in table.slots.iter_mut().flatten().filter(|p| p.parent == pid) {
             child.parent = usize::MAX;
         }
     }
     #[cfg(feature = "disk-shell")]
-    mapping::rearm(&mut *table);
+    table.rearm();
     drop(table);
     fd::release(released);
     word::after_detach();
     collect_orphans();
-    EVENTS.notify_all(false);
 }
 
 fn collect_orphans() {
     loop {
         let retired = {
             let mut table = TABLE.lock();
-            table
-                .iter_mut()
-                .find(|p| {
-                    p.as_ref().is_some_and(|p| {
-                        p.parent == usize::MAX && p.completion.reaped.load(Ordering::Acquire)
-                    })
-                })
-                .and_then(Option::take)
+            let slot = table.position(|p| p.parent == usize::MAX && p.completion.is_reaped());
+            slot.and_then(|i| table.slots[i].take())
         };
         let Some(p) = retired else {
             break;
         };
         println!(
             "MINIOS ARCEOS process orphan-reaped pid={} status={}",
-            p.pid, p.status
+            p.pid,
+            p.completion.status()
         );
         drop(p);
     }
 }
 
-pub fn reaped() {
-    collect_orphans();
-    EVENTS.notify_all(false);
+// Only task destruction publishes a collectable child. Exit alone is too early.
+pub fn reaped(pid: usize) {
+    // Keep the chosen slot stable across unlock and notification.
+    let _guard = kernel_guard::NoPreemptIrqSave::new();
+    let table = TABLE.lock();
+    let Some(child) = table.get(pid) else { return };
+    if child.parent == usize::MAX {
+        drop(table);
+        collect_orphans();
+        return;
+    }
+    let parent = table.position(
+        |p| matches!(p.state, State::WaitingChild { target, .. } if child.matches_child(p.pid, target)),
+    );
+    drop(table);
+    if let Some(slot) = parent {
+        WAITERS[slot].notify_one(false);
+    }
 }
 
 fn fork(pid: usize, frame: &TrapFrame) -> isize {
     let _guard = kernel_guard::NoPreemptIrqSave::new();
     let table = TABLE.lock();
-    let Some(slot) = table.iter().position(Option::is_none) else {
+    let Some(slot) = table.slots.iter().position(Option::is_none) else {
         println!("MINIOS ARCEOS process fork-rejected parent={pid} error=-11 slots=8");
         return mini_abi::EAGAIN;
     };
-    let parent = table.iter().flatten().find(|p| p.pid == pid).unwrap();
+    let parent = table.current(pid);
     let name = parent.name;
     let parent = parent.live();
     let prepared = if cfg!(feature = "eager-fork") {
@@ -242,23 +288,14 @@ fn fork(pid: usize, frame: &TrapFrame) -> isize {
         };
     let mut table = TABLE.lock();
     if !cfg!(feature = "eager-fork") {
-        table
-            .iter_mut()
-            .flatten()
-            .find(|p| p.pid == pid)
-            .unwrap()
-            .live_mut()
-            .space
-            .commit_cow();
+        table.current_mut(pid).live_mut().space.commit_cow();
     }
     space.committed_fork(cfg!(feature = "eager-fork"));
-    table[slot] = Some(Process {
+    table.slots[slot] = Some(Process {
         name,
         pid: child,
         parent: pid,
-        state: mini_abi::TASK_RUNNING,
-        child_deadline: None,
-        status: 0,
+        state: State::Running,
         task: Arc::downgrade(&task),
         blocked_observed: false,
         resources: Some(Resources {
@@ -276,27 +313,10 @@ fn fork(pid: usize, frame: &TrapFrame) -> isize {
 }
 
 pub(crate) fn wait_io(pid: usize, queue: &axtask::WaitQueue, ready: impl Fn() -> bool) {
-    let set_state = |state| {
-        TABLE
-            .lock()
-            .iter_mut()
-            .flatten()
-            .find(|p| p.pid == pid)
-            .unwrap()
-            .state = state;
-    };
-    set_state(mini_abi::TASK_WAITING);
+    let set_state = |state| TABLE.lock().current_mut(pid).state = state;
+    set_state(State::Waiting);
     queue.wait_until(ready);
-    set_state(mini_abi::TASK_RUNNING);
-}
-
-fn child_ready(parent: usize, requested: usize) -> bool {
-    let table = TABLE.lock();
-    table
-        .iter()
-        .flatten()
-        .filter(|p| p.parent == parent && (requested == usize::MAX || p.pid == requested))
-        .any(|p| p.completion.reaped.load(Ordering::Acquire))
+    set_state(State::Running);
 }
 
 enum Wait {
@@ -306,78 +326,71 @@ enum Wait {
 }
 
 fn wait(pid: usize, requested: usize, status: usize, mode: Wait) -> isize {
+    let matches = |p: &Process| p.matches_child(pid, requested);
+    let ready = |p: &Process| matches(p) && p.completion.is_reaped();
     let mut table = TABLE.lock();
-    loop {
-        let matches =
-            |p: &Process| p.parent == pid && (requested == usize::MAX || p.pid == requested);
-        if !table.iter().flatten().any(matches) {
-            return mini_abi::ECHILD;
+    if table.position(matches).is_none() {
+        return mini_abi::ECHILD;
+    }
+    // A blocked single-threaded parent cannot change its mappings or lose its slot.
+    let caller = table.position(|p| p.pid == pid).expect("current process");
+    let parent = table.slots[caller].as_ref().unwrap();
+    if !parent
+        .live()
+        .space
+        .can_access(status, 4, MappingFlags::USER | MappingFlags::WRITE)
+    {
+        println!("MINIOS ARCEOS process wait-rejected parent={pid} target={requested} error=-14");
+        return mini_abi::EFAULT;
+    }
+
+    let slot = loop {
+        // A completed child wins even at the deadline.
+        if let Some(slot) = table.position(ready) {
+            break slot;
         }
-        let parent = table.iter().flatten().find(|p| p.pid == pid).unwrap();
-        if !parent
-            .live()
-            .space
-            .can_access(status, 4, MappingFlags::USER | MappingFlags::WRITE)
-        {
-            println!(
-                "MINIOS ARCEOS process wait-rejected parent={pid} target={requested} error=-14"
-            );
-            return mini_abi::EFAULT;
-        }
-        let ready = table.iter().position(|p| {
-            p.as_ref()
-                .is_some_and(|p| matches(p) && p.completion.reaped.load(Ordering::Acquire))
-        });
-        if let Some(slot) = ready {
-            let status_value = table[slot].as_ref().unwrap().status;
-            let child_pid = table[slot].as_ref().unwrap().pid;
-            let parent = table.iter_mut().flatten().find(|p| p.pid == pid).unwrap();
-            let space = &mut parent.live_mut().space;
-            let bytes = status_value.to_le_bytes();
-            #[cfg(feature = "allocation-audit")]
-            let injected = crate::heap_audit::wait(space, pid, status, &bytes)
-                .or_else(|| crate::cow::audit_write(space, status, Some(&bytes)));
-            #[cfg(not(feature = "allocation-audit"))]
-            let injected: Option<axerrno::AxResult<()>> = None;
-            if let Err(error) = injected.unwrap_or_else(|| space.write_user(status.into(), &bytes))
-            {
-                let error = memory_error(error);
-                println!(
-                    "MINIOS ARCEOS process wait-failed parent={pid} child={child_pid} error={error} zombie=preserved"
-                );
-                return error;
-            }
-            let child = table[slot].take().unwrap();
-            drop(table);
-            let result = child.pid;
-            println!(
-                "MINIOS ARCEOS process waited parent={pid} child={} status={}",
-                child.pid, child.status
-            );
-            drop(child);
-            return result as isize;
-        }
-        // A completed child wins at the locked check, including for a
-        // deadline of zero. Expiry never writes status or removes a child.
         let deadline = match mode {
             Wait::Poll => return mini_abi::EAGAIN,
             Wait::Block => None,
             Wait::Until(at) if now() >= at => return mini_abi::ETIMEDOUT,
             Wait::Until(at) => Some(at),
         };
-        let parent = table.iter_mut().flatten().find(|p| p.pid == pid).unwrap();
-        parent.child_deadline = deadline;
-        parent.state = mini_abi::TASK_WAITING;
+        table.slots[caller].as_mut().unwrap().state = State::WaitingChild {
+            target: requested,
+            deadline,
+        };
         println!("MINIOS ARCEOS process parked parent={pid} target={requested}");
         drop(table);
-        // Recheck the clock under the queue lock too. A tick between
-        // dropping TABLE and joining EVENTS must not be lost.
-        EVENTS.wait_until(|| child_ready(pid, requested) || deadline.is_some_and(|at| now() >= at));
+        // Either event can arrive between unlocking the table and joining the queue.
+        WAITERS[caller].wait_until(|| {
+            TABLE.lock().position(ready).is_some() || deadline.is_some_and(|at| now() >= at)
+        });
         table = TABLE.lock();
-        let parent = table.iter_mut().flatten().find(|p| p.pid == pid).unwrap();
-        parent.child_deadline = None;
-        parent.state = mini_abi::TASK_RUNNING;
+        table.slots[caller].as_mut().unwrap().state = State::Running;
+    };
+
+    let child = table.slots[slot].as_ref().unwrap();
+    let child_pid = child.pid;
+    let value = child.completion.status();
+    let space = &mut table.slots[caller].as_mut().unwrap().live_mut().space;
+    let bytes = value.to_le_bytes();
+    #[cfg(feature = "allocation-audit")]
+    let injected = crate::heap_audit::wait(space, pid, status, &bytes)
+        .or_else(|| crate::cow::audit_write(space, status, Some(&bytes)));
+    #[cfg(not(feature = "allocation-audit"))]
+    let injected: Option<axerrno::AxResult<()>> = None;
+    if let Err(error) = injected.unwrap_or_else(|| space.write_user(status.into(), &bytes)) {
+        let error = memory_error(error);
+        println!(
+            "MINIOS ARCEOS process wait-failed parent={pid} child={child_pid} error={error} zombie=preserved"
+        );
+        return error;
     }
+    let child = table.slots[slot].take().unwrap();
+    drop(table);
+    println!("MINIOS ARCEOS process waited parent={pid} child={child_pid} status={value}");
+    drop(child);
+    child_pid as isize
 }
 
 fn taskinfo(pid: usize, start: usize, buffer: usize, capacity: usize) -> isize {
@@ -385,7 +398,7 @@ fn taskinfo(pid: usize, start: usize, buffer: usize, capacity: usize) -> isize {
         return mini_abi::EINVAL;
     }
     let mut table = TABLE.lock();
-    let parent = table.iter().flatten().find(|p| p.pid == pid).unwrap();
+    let parent = table.current(pid);
     if !parent.live().space.can_access(
         buffer,
         capacity * 56,
@@ -395,19 +408,18 @@ fn taskinfo(pid: usize, start: usize, buffer: usize, capacity: usize) -> isize {
     }
     let mut bytes = [0u8; CAPACITY * 56];
     let mut count = 0;
-    for p in table.iter_mut().skip(start).flatten().take(capacity) {
-        let state = if p.state == mini_abi::TASK_ZOMBIE {
-            mini_abi::TASK_ZOMBIE
-        } else if p.state == mini_abi::TASK_WAITING
-            && p.task.upgrade().is_some_and(|task| task.is_blocked())
-        {
-            p.blocked_observed = true;
-            mini_abi::TASK_WAITING
-        } else if p.pid == pid {
-            mini_abi::TASK_RUNNING
-        } else {
-            // This port has a single hart; only the syscall caller is running.
-            mini_abi::TASK_READY
+    for p in table.slots.iter_mut().skip(start).flatten().take(capacity) {
+        let state = match p.state {
+            State::Zombie => mini_abi::TASK_ZOMBIE,
+            State::Waiting | State::WaitingChild { .. }
+                if p.task.upgrade().is_some_and(|task| task.is_blocked()) =>
+            {
+                p.blocked_observed = true;
+                mini_abi::TASK_WAITING
+            }
+            _ if p.pid == pid => mini_abi::TASK_RUNNING,
+            // Only the syscall caller is running on this hart.
+            _ => mini_abi::TASK_READY,
         };
         // The scheduler distinguishes an orphan from init internally. The MiniOS
         // TASKINFO ABI reports parent PID zero for both.
@@ -419,7 +431,7 @@ fn taskinfo(pid: usize, start: usize, buffer: usize, capacity: usize) -> isize {
         bytes[count * 56 + 24..count * 56 + 56].copy_from_slice(&p.name);
         count += 1;
     }
-    let parent = table.iter_mut().flatten().find(|p| p.pid == pid).unwrap();
+    let parent = table.current_mut(pid);
     if let Err(error) = parent
         .live_mut()
         .space
@@ -436,7 +448,7 @@ pub fn cow_fault(
     access: MappingFlags,
 ) -> Result<bool, axerrno::AxError> {
     let mut table = TABLE.lock();
-    let Some(process) = table.iter_mut().flatten().find(|p| p.pid == pid) else {
+    let Some(process) = table.get_mut(pid) else {
         return Ok(false);
     };
     #[cfg(feature = "allocation-audit")]
@@ -455,12 +467,11 @@ pub fn cow_fault(
 }
 
 pub fn syscall(pid: usize, frame: &TrapFrame, number: usize) -> isize {
+    let (a0, a1, a2) = (frame.regs.a0, frame.regs.a1, frame.regs.a2);
     match number {
         #[cfg(feature = "user-shell")]
-        mini_abi::READ_WAIT => fd::io(pid, number, frame.regs.a0, frame.regs.a1, frame.regs.a2),
-        mini_abi::WRITE | mini_abi::READ => {
-            fd::io(pid, number, frame.regs.a0, frame.regs.a1, frame.regs.a2)
-        }
+        mini_abi::READ_WAIT => fd::io(pid, number, a0, a1, a2),
+        mini_abi::WRITE | mini_abi::READ => fd::io(pid, number, a0, a1, a2),
         #[cfg(feature = "disk-shell")]
         mini_abi::OPEN
         | mini_abi::UNLINK
@@ -472,42 +483,31 @@ pub fn syscall(pid: usize, frame: &TrapFrame, number: usize) -> isize {
         | mini_abi::READDIR
         | mini_abi::FSTAT
         | mini_abi::FSYNC
-        | mini_abi::STATFS => {
-            filesystem::dispatch(pid, number, [frame.regs.a0, frame.regs.a1, frame.regs.a2])
-                .unwrap_or_else(|e| e)
-        }
+        | mini_abi::STATFS => filesystem::dispatch(pid, number, [a0, a1, a2]).unwrap_or_else(|e| e),
         #[cfg(feature = "disk-io-audit")]
-        1101 if [frame.regs.a0, frame.regs.a1, frame.regs.a2] == [2, 0, 0] => crate::pipe::active(),
-        mini_abi::WAIT_WORD | mini_abi::WAKE_WORD if frame.regs.a2 != 0 => mini_abi::EINVAL,
+        1101 if [a0, a1, a2] == [2, 0, 0] => crate::pipe::active(),
+        mini_abi::WAIT_WORD | mini_abi::WAKE_WORD if a2 != 0 => mini_abi::EINVAL,
         mini_abi::MONOTONIC_NS => {
-            if [frame.regs.a0, frame.regs.a1, frame.regs.a2] != [0; 3] {
+            if [a0, a1, a2] != [0; 3] {
                 return mini_abi::EINVAL;
             }
             isize::try_from(now()).unwrap_or(mini_abi::ERANGE)
         }
         mini_abi::WAIT_WORD | mini_abi::WAIT_WORD_UNTIL => {
-            let until = (number == mini_abi::WAIT_WORD_UNTIL).then_some(frame.regs.a2);
-            word::wait(pid, frame.regs.a0, frame.regs.a1, until).unwrap_or_else(|e| e)
+            let until = (number == mini_abi::WAIT_WORD_UNTIL).then_some(a2);
+            word::wait(pid, a0, a1, until).unwrap_or_else(|e| e)
         }
-        mini_abi::WAKE_WORD => word::wake(pid, frame.regs.a0, frame.regs.a1).unwrap_or_else(|e| e),
-        mini_abi::PIPE => fd::pipe(pid, frame.regs.a0),
-        mini_abi::CLOSE => fd::close(pid, frame.regs.a0),
-        mini_abi::DUP2 => fd::dup2(pid, frame.regs.a0, frame.regs.a1),
+        mini_abi::WAKE_WORD => word::wake(pid, a0, a1).unwrap_or_else(|e| e),
+        mini_abi::PIPE => fd::pipe(pid, a0),
+        mini_abi::CLOSE => fd::close(pid, a0),
+        mini_abi::DUP2 => fd::dup2(pid, a0, a1),
         mini_abi::MMAP
         | mini_abi::MSYNC
         | mini_abi::MUNMAP
         | mini_abi::MINCORE
         | mini_abi::MPROTECT
         | mini_abi::MADVISE => mapping::dispatch(pid, frame, number).unwrap_or_else(|errno| errno),
-        mini_abi::BRK => TABLE
-            .lock()
-            .iter_mut()
-            .flatten()
-            .find(|p| p.pid == pid)
-            .unwrap()
-            .live_mut()
-            .space
-            .brk(frame.regs.a0),
+        mini_abi::BRK => TABLE.lock().current_mut(pid).live_mut().space.brk(a0),
         mini_abi::FORK => {
             #[cfg(feature = "allocation-audit")]
             if let Some(result) = audit_fork(pid, frame) {
@@ -519,35 +519,26 @@ pub fn syscall(pid: usize, frame: &TrapFrame, number: usize) -> isize {
             let mode = match number {
                 mini_abi::WAITPID => Wait::Poll,
                 mini_abi::WAITPID_BLOCK => Wait::Block,
-                _ if frame.regs.a2 <= isize::MAX as usize => Wait::Until(frame.regs.a2 as u64),
+                _ if a2 <= isize::MAX as usize => Wait::Until(a2 as u64),
                 _ => return mini_abi::EINVAL,
             };
-            wait(pid, frame.regs.a0, frame.regs.a1, mode)
+            wait(pid, a0, a1, mode)
         }
         mini_abi::VMSTAT => {
-            if frame.regs.a1 != core::mem::size_of::<mini_abi::VmInfo>() || frame.regs.a2 != 1 {
+            if a1 != core::mem::size_of::<mini_abi::VmInfo>() || a2 != 1 {
                 return mini_abi::EINVAL;
             }
             let mut table = TABLE.lock();
-            let p = table
-                .iter_mut()
-                .flatten()
-                .find(|p| p.pid == pid)
-                .unwrap()
-                .live_mut();
+            let p = table.current_mut(pid).live_mut();
             #[cfg(feature = "allocation-audit")]
-            if let Some(result) = crate::heap_audit::vmstat(&mut p.space, pid, frame.regs.a0) {
+            if let Some(result) = crate::heap_audit::vmstat(&mut p.space, pid, a0) {
                 return result.map_or_else(memory_error, |_| 0);
             }
-            p.space
-                .copy_vm_info(frame.regs.a0)
-                .map_or_else(memory_error, |_| 0)
+            p.space.copy_vm_info(a0).map_or_else(memory_error, |_| 0)
         }
         mini_abi::MEMINFO => with_memory(pid, |space| {
             let allocator = axalloc::global_allocator();
-            space
-                .prepare_write(frame.regs.a0, 32)
-                .map_err(memory_error)?;
+            space.prepare_write(a0, 32).map_err(memory_error)?;
             let used = allocator.used_bytes();
             let fields = [
                 used + allocator.available_bytes(),
@@ -559,13 +550,11 @@ pub fn syscall(pid: usize, frame: &TrapFrame, number: usize) -> isize {
             for (chunk, field) in bytes.chunks_exact_mut(8).zip(fields) {
                 chunk.copy_from_slice(&field.to_le_bytes());
             }
-            space
-                .write_user(frame.regs.a0.into(), &bytes)
-                .map_err(memory_error)?;
+            space.write_user(a0.into(), &bytes).map_err(memory_error)?;
             Ok(0)
         })
         .unwrap_or_else(|e| e),
-        mini_abi::TASKINFO => taskinfo(pid, frame.regs.a0, frame.regs.a1, frame.regs.a2),
+        mini_abi::TASKINFO => taskinfo(pid, a0, a1, a2),
         mini_abi::YIELD => {
             axtask::yield_now();
             0
@@ -593,14 +582,12 @@ pub(crate) fn supervise(
     {
         let _guard = kernel_guard::NoPreemptIrqSave::new();
         let mut table = TABLE.lock();
-        assert!(table.iter().all(Option::is_none));
-        table[0] = Some(Process {
+        assert!(table.slots.iter().all(Option::is_none));
+        table.slots[0] = Some(Process {
             name: program_name(case),
             pid,
             parent: 0,
-            state: mini_abi::TASK_RUNNING,
-            child_deadline: None,
-            status: 0,
+            state: State::Running,
             task: Arc::downgrade(&task),
             blocked_observed: false,
             resources: Some(Resources {
@@ -614,16 +601,10 @@ pub(crate) fn supervise(
         drop(table);
         axtask::spawn_prepared(task);
     }
-    completion
-        .wait
-        .wait_until(|| completion.reaped.load(Ordering::Acquire));
-    let root = TABLE.lock()[0].take().unwrap();
+    let status = completion.wait();
+    let root = TABLE.lock().slots[0].take().unwrap();
     assert_eq!(root.pid, pid);
-    Ok((
-        pid,
-        completion.status.load(Ordering::Relaxed),
-        root.blocked_observed,
-    ))
+    Ok((pid, status, root.blocked_observed))
 }
 
 pub(crate) fn run_with_argument(case: &str, image: &[u8], argument: Option<usize>) {
@@ -632,7 +613,7 @@ pub(crate) fn run_with_argument(case: &str, image: &[u8], argument: Option<usize
     assert_eq!(status, 23, "process program {case}");
     assert_eq!(blocked, !matches!(case, "preexited" | "orphan"));
     for _ in 0..10000 {
-        if TABLE.lock().iter().all(Option::is_none) {
+        if TABLE.lock().slots.iter().all(Option::is_none) {
             println!(
                 "MINIOS ARCEOS process collected case={case} pid={pid} status=23 slots=0 blocked_observed={blocked}"
             );
@@ -730,17 +711,9 @@ fn audit_fork(pid: usize, frame: &TrapFrame) -> Option<isize> {
     }
     let (kind, nth) = (plan / 100, plan % 100);
     let _guard = kernel_guard::NoPreemptIrqSave::new();
-    let snapshot = TABLE
-        .lock()
-        .iter()
-        .flatten()
-        .find(|p| p.pid == pid)
-        .unwrap()
-        .live()
-        .space
-        .snapshot();
+    let snapshot = TABLE.lock().current(pid).live().space.snapshot();
     let before = userspace::resources();
-    let slots = TABLE.lock().iter().flatten().count();
+    let slots = TABLE.lock().slots.iter().flatten().count();
     axalloc::failure::arm(kind, nth, owner);
     let result = fork(pid, frame);
     let (attempts, triggered) = axalloc::failure::finish();
@@ -752,14 +725,11 @@ fn audit_fork(pid: usize, frame: &TrapFrame) -> Option<isize> {
     assert_eq!(result, mini_abi::ENOMEM);
     assert!(triggered);
     assert_eq!(attempts, nth);
-    assert_eq!(TABLE.lock().iter().flatten().count(), slots);
+    assert_eq!(TABLE.lock().slots.iter().flatten().count(), slots);
     assert!(
         TABLE
             .lock()
-            .iter()
-            .flatten()
-            .find(|p| p.pid == pid)
-            .unwrap()
+            .current(pid)
             .live()
             .space
             .matches_snapshot(&snapshot)

@@ -34,22 +34,46 @@ struct UserTask {
 }
 
 pub(crate) struct Completion {
-    pub(crate) status: AtomicI32,
+    status: AtomicI32,
     calls: AtomicUsize,
     faults: AtomicUsize,
     fault_address: AtomicUsize,
     fault_access: AtomicUsize,
     exception: AtomicUsize,
-    pub(crate) reaped: AtomicBool,
-    pub(crate) wait: axtask::WaitQueue,
+    reaped: AtomicBool,
+    wait: axtask::WaitQueue,
 }
 axtask::def_task_ext!(UserTask);
+
+impl Completion {
+    pub(crate) fn is_reaped(&self) -> bool {
+        self.reaped.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn status(&self) -> i32 {
+        debug_assert!(self.is_reaped());
+        self.status.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn wait(&self) -> i32 {
+        self.wait.wait_until(|| self.is_reaped());
+        self.status()
+    }
+}
+
+impl UserTask {
+    fn exit(&self, status: i32) -> ! {
+        self.completion.status.store(status, Ordering::Relaxed);
+        crate::process::exited(self.pid, status);
+        axtask::exit(status)
+    }
+}
 
 impl Drop for UserTask {
     fn drop(&mut self) {
         self.completion.reaped.store(true, Ordering::Release);
         self.completion.wait.notify_one(false);
-        crate::process::reaped();
+        crate::process::reaped(self.pid);
     }
 }
 
@@ -150,9 +174,7 @@ fn syscall(frame: &TrapFrame, number: usize) -> isize {
         if !crate::process::contains(user.pid) {
             println!("MINIOS ARCEOS user exit pid={} status={status}", user.pid);
         }
-        user.completion.status.store(status, Ordering::Relaxed);
-        crate::process::exited(user.pid, status);
-        axtask::exit(status);
+        user.exit(status);
     }
     if crate::process::contains(user.pid) {
         return crate::process::syscall(user.pid, frame, number);
@@ -190,7 +212,6 @@ fn page_fault(address: VirtAddr, access: PageFaultFlags, from_user: bool) -> boo
     user.completion
         .fault_access
         .store(access.bits() as usize, Ordering::Relaxed);
-    user.completion.status.store(status, Ordering::Relaxed);
     let access = if access.contains(PageFaultFlags::WRITE) {
         "write"
     } else if access.contains(PageFaultFlags::EXECUTE) {
@@ -203,8 +224,7 @@ fn page_fault(address: VirtAddr, access: PageFaultFlags, from_user: bool) -> boo
         user.pid,
         address.as_usize()
     );
-    crate::process::exited(user.pid, status);
-    axtask::exit(status);
+    user.exit(status);
 }
 
 fn preemption_worker(space: &AddrSpace) -> impl Fn() -> bool {
@@ -316,12 +336,9 @@ fn run(
         axtask::spawn_prepared(task);
         retired
     };
-    completion
-        .wait
-        .wait_until(|| completion.reaped.load(Ordering::Acquire));
+    let status = completion.wait();
     // Keep the delayed-collector scheduling stimulus that exposed the old race.
     axtask::yield_now();
-    let status = completion.status.load(Ordering::Relaxed);
     let calls = completion.calls.load(Ordering::Relaxed);
     let faults = completion.faults.load(Ordering::Relaxed);
     assert_eq!(status, expected_status);
@@ -465,13 +482,11 @@ fn user_exception(frame: &TrapFrame, cause: usize, value: usize) -> bool {
     };
     user.completion.exception.store(cause, Ordering::Relaxed);
     user.completion.faults.fetch_add(1, Ordering::Relaxed);
-    user.completion.status.store(status, Ordering::Relaxed);
     println!(
         "MINIOS ARCEOS user trap pid={} cause={cause} pc={:#x} value={value:#x} status={status}",
         user.pid, frame.sepc
     );
-    crate::process::exited(user.pid, status);
-    axtask::exit(status);
+    user.exit(status);
 }
 
 #[cfg(feature = "allocation-audit")]
