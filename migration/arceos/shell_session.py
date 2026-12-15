@@ -79,6 +79,9 @@ SHARE_REPORT = 'vmstat share initial=41 shared=42 private=41 second=7 resident=1
 PROGRAMS = {
     'vmstat share': (SHARE_REPORT, [0]),
     'vmstat relay': (RELAY_REPORT, [0]),
+    'vmstat wait 40': (None, [0]),
+    'vmstat wait 0': ('vmstat wait: -22 (EINVAL)', [1]),
+    'vmstat wait 5001': ('vmstat wait: -22 (EINVAL)', [1]),
     'sum 19 23': ('sum=42', [0]),
     'sum -5 8 | upper': ('SUM=3', [0, 0]),
     'sum 19 23 | upper | wc': ('bytes=7 lines=1', [0, 0, 0]),
@@ -110,6 +113,14 @@ def verify(text, commands, programs=PROGRAMS, *, sync_error=None, exec_errors=No
             raise AssertionError('help output missing')
         if cmd in programs:
             expected, statuses = programs[cmd]
+            if cmd == 'vmstat wait 40':
+                reports = [line for line in tail.splitlines() if line.startswith('vmstat wait ')]
+                timed = re.fullmatch(
+                    r'vmstat wait ms=40 elapsed_ns=([1-9]\d*) result=-110 \(ETIMEDOUT\) stale=0 released=1',
+                    reports[0]) if len(reports) == 1 else None
+                if not timed or int(timed[1]) < 40_000_000:
+                    raise AssertionError(f'{cmd}: missing, duplicate or early timeout: {reports}')
+                expected = reports[0]
             if expected and tail.splitlines().count(expected) != 1:
                 raise AssertionError(f'{cmd}: incorrect program output')
             stages = re.findall(r'^\[shell\] stage=(\d+) child=(\d+) exit=(-?\d+)$', tail, re.M)
@@ -133,8 +144,8 @@ def verify(text, commands, programs=PROGRAMS, *, sync_error=None, exec_errors=No
                         raise AssertionError(f'{cmd}: missing exec for child {pid}')
                     exec_record = executed[0]
                 events = [fork, exec_record, finished, waited, f'[shell] stage={stage} child={pid} exit={status}']
-                if cmd in ('vmstat share', 'vmstat relay'):
-                    code = 42 if cmd == 'vmstat share' else 64
+                code = {'vmstat share': 42, 'vmstat relay': 64, 'vmstat wait 40': 71}.get(cmd)
+                if code is not None:
                     writers = re.findall(rf'^MINIOS ARCEOS process fork parent={pid} child=([1-9]\d*) mode=cow$', tail, re.M)
                     if len(writers) != 1 or writers[0] in seen:
                         raise AssertionError(f'{cmd}: expected one new writer')

@@ -41,6 +41,7 @@ PROGRAMS = {
     'cat --map hello | wc': (None, [0, 0]),
     'vmstat share': (SHARE_REPORT, [0]),
     'vmstat relay': (RELAY_REPORT, [0]),
+    'vmstat wait 40': (None, [0]),
     'vmstat map note': ('vmstat map source=file first=115 private=140 reload=115 resident=0/1/0/1 released=1', [0]),
     'vmstat map note.txt': ('vmstat map: empty file', [1]),
     'rm note': ('rm: removed note', [0]),
@@ -68,7 +69,7 @@ BOOTS = (
      'writefile --map note 6 ab', 'cat ./note', 'writefile --map note 4 42',
      'sync note', 'sync missing', 'sync', 'ls', 'df', 'shutdown'],
     ['cd lesson', 'pwd', 'cat note', 'ls', 'df', 'rm note', 'cd /', 'rmdir lesson', 'df', 'shutdown'],
-    ['ls /lesson', 'df', 'ls /', 'vmstat share', 'vmstat relay', 'vmstat map note.txt', 'cat --map note.txt | wc',
+    ['ls /lesson', 'df', 'ls /', 'vmstat share', 'vmstat relay', 'vmstat wait 40', 'vmstat map note.txt', 'cat --map note.txt | wc',
      'cat --map hello | wc', 'ps', 'free', 'badsys', 'fscheck', 'capacity', 'lifecycle',
      'hello', 'exec_child', 'isolate_a', 'isolate_b', 'peer', 'fault', 'breakpoint', 'sum 1 2', 'shutdown'],
 )

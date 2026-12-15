@@ -54,6 +54,23 @@ class ShellSession(unittest.TestCase):
             with self.subTest(old=old), self.assertRaises(AssertionError):
                 verify(log.replace(old, new), commands)
 
+    def test_timed_word_reports_a_real_timeout_after_reaping_the_waiter(self):
+        commands = ['vmstat wait 40', 'shutdown']
+        result = 'vmstat wait ms=40 elapsed_ns=41305000 result=-110 (ETIMEDOUT) stale=0 released=1'
+        waiter = ('MINIOS ARCEOS process fork parent=12 child=24 mode=cow\n'
+                  'MINIOS ARCEOS process exit pid=24 status=71\n'
+                  'MINIOS ARCEOS process waited parent=12 child=24 status=71')
+        log = TRANSCRIPT.replace('sum 19 23', commands[0]).replace('sum=42', waiter + '\n' + result)
+        verify(log, commands)
+        verify(log.replace('41305000', '40000000'), commands)
+        for old, new in [('41305000', '39999999'), ('ms=40', 'ms=4'), ('result=-110', 'result=0'),
+                         ('stale=0', 'stale=1'), ('released=1', 'released=0'), ('status=71', 'status=1'),
+                         ('parent=12 child=24', 'parent=8 child=24'), (result, ''), (waiter, ''),
+                         (result, result + '\n' + result.replace('41305000', '52000000')),
+                         (waiter + '\n' + result, result + '\n' + waiter)]:
+            with self.subTest(old=old), self.assertRaises(AssertionError):
+                verify(log.replace(old, new), commands)
+
     def test_requires_fork_exec_exit_wait_for_the_same_child(self):
         for old, new in [
             ('fork parent=9', 'fork parent=7'), ('exec committed pid=12', 'exec committed pid=2'),

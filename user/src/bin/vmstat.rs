@@ -2,6 +2,8 @@
 #![no_main]
 use mini_user::*;
 
+#[path = "vmstat/deadline.rs"]
+mod deadline;
 #[path = "vmstat/relay.rs"]
 mod relay;
 
@@ -188,10 +190,11 @@ pub extern "C" fn main(argc: usize, argv: usize) -> i32 {
             ("map", 3) if name.is_some() => report_map(name),
             ("share", 2) => report_share(),
             ("relay", 2) => relay::run(),
+            ("wait", 3) => deadline::run(name.unwrap_or("")),
             _ => {
                 println_to(
                     2,
-                    format_args!("usage: vmstat [map [FILE] | share | relay]"),
+                    format_args!("usage: vmstat [map [FILE] | share | relay | wait MS]"),
                 );
                 return 2;
             }
