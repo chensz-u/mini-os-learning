@@ -3,7 +3,7 @@
 在 RISC-V 上运行自己的用户态 Shell，从一条命令追到进程、页表和磁盘。MiniOS 用 Rust 编写，目标平台是单核 QEMU `virt`。同一套用户程序可以在两个内核上运行。
 
 - **想看现在的系统**，从 [ArceOS 版](migration/arceos/README.md) 开始。ArceOS 提供启动、页表、调度和驱动。MiniOS 在上面实现用户进程、系统调用、COW、按需堆、私有和共享映射、管道和文件系统接入。
-- **想从零读懂内核**，从[中文教程](docs/index.md)开始。课程有 22 章、21 项实验。前 19 项围绕原教学内核和共享组件。进入 ArceOS 后，可以用[真实重启记录](labs/L20/README.md)练习日志恢复，或亲手实现[两个进程之间的共享内存通信](labs/L21/README.md)。
+- **想从零读懂内核**，从[中文教程](docs/index.md)开始。课程有 22 章、22 项实验。前 19 项围绕原教学内核和共享组件。进入 ArceOS 后，可以用[真实重启记录](labs/L20/README.md)练习日志恢复，亲手实现[共享内存通信](labs/L21/README.md)和[限时等待子进程](labs/L22/README.md)。
 
 [架构与源码导航](docs/architecture.md) · [原内核命令手册](docs/teaching-kernel.md) · [磁盘恢复原理](docs/design/storage-journal.md) · [映射接口](docs/design/mmap.md) · [文件同步与错误恢复](docs/iterations/2026-12-12-writeback.md) · [共享写回验证](docs/iterations/2026-12-12-shared-mappings.md) · [私有映射验证](docs/iterations/2026-12-12-private-mappings.md) · [日志盘验证记录](docs/iterations/2026-12-12-storage-journal.md)
 
@@ -27,12 +27,15 @@ vmstat
 vmstat map
 vmstat share
 vmstat relay
+vmstat wait 40
 shutdown
 ```
 
 在 `vmstat map` 的输出里，`resident=0/1/0/1` 依次表示刚映射、首次读取、丢弃私有页和再次读取时的驻留状态。写入的 255 会在丢弃后恢复为 0。
 
 `vmstat share` 让子进程修改共享页和私有页。父进程应读到 `shared=42 private=41`。`resident=10/11` 表示父进程起初只装入了第一页，读取第二页后两页都驻留。`vmstat relay` 让两个进程用一页内存交换 32 次请求与回复，最终输出 `phase=64 sum=11440`。[运行原理](docs/design/mmap.md) · [实现与验收](docs/iterations/2026-12-12-anonymous-sharing.md)
+
+`vmstat wait 40` 让子进程等待一个无人通知的共享字。看到 `result=-110 (ETIMEDOUT)` 表示等到了期限。`elapsed_ns` 应至少为 40,000,000，实际时长还取决于时钟中断和调度。[实现与长测](docs/iterations/2026-12-15-word-deadlines.md)
 
 `setup.sh` 使用独立缓存安装 `nightly-2025-05-20`。构建时会对固定的 ArceOS v0.2.0 子模块应用[已记录的补丁](migration/arceos/patches/arceos.patch)。看到子模块有改动时，先查[构建说明](migration/arceos/README.md)，保留自己的修改。
 

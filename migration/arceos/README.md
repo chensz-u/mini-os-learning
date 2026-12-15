@@ -33,7 +33,7 @@ setup 将 nightly-2025-05-20、构建工具及缓存安装到 `$HOME/.cache/mini
 
 检查入口先构建，再启动真实 QEMU；30秒超时算失败。`build/arceos` 保留构建日志、ELF/bin、串口原文及带哈希的结果。首阶段不连接任何磁盘，也不启用网络。
 
-完整验收先运行 `make arceos-host-test`，再运行 `make arceos-test`。后者通过 [verify.sh](verify.sh) 分 13 组执行普通 COW、COW 分配审计、eager 分配审计、内置 Shell、普通盘、日志盘、旧盘升级、I/O（fd、管道、私有映射、匿名共享、串口）、eager 私有映射、eager 匿名共享、两种 fork 模式的共享文件写回和 COW 下的跨进程文件同步。每组保留日志、结果及本组最后一份内核文件，见 `build/arceos-ci/run-*/`。升级组还要求检出包含 v0.4.1 的完整历史，并安装[原内核工具链](../../docs/environment.md)。
+完整验收先运行 `make arceos-host-test`，再运行 `make arceos-test`。后者通过 [verify.sh](verify.sh) 分 13 组执行普通 COW、COW 分配审计、eager 分配审计、内置 Shell、普通盘、日志盘、旧盘升级、I/O（fd、管道、私有映射、匿名共享、满槽限时等待、串口）、eager 私有映射、eager 匿名共享、两种 fork 模式的共享文件写回和 COW 下的跨进程文件同步。每组保留日志、结果及本组最后一份内核文件，见 `build/arceos-ci/run-*/`。升级组还要求检出包含 v0.4.1 的完整历史，并安装[原内核工具链](../../docs/environment.md)。
 
 ## 已接入的范围
 
@@ -64,10 +64,16 @@ ArceOS 的 `axstd::process::exit` 关闭整机，不可用作用户进程 exit�
 
 `vmstat share` 展示同一次 `fork` 中的共享和隔离。子进程写入后退出，父进程仍能从原本未装入的页上读到 7。`vmstat relay` 在一页内存上传递 32 次请求与回复，最后检查平方和 11440。两条命令都能从无盘和带盘 Shell 运行。练习见 [L21](../../labs/L21/README.md)。
 
+`vmstat wait 40` 在两种 Shell 中都能运行。它等待一个没有对端通知的共享字，检查实测纳秒数、超时后的通知数量和父进程资源。用 [L22](../../labs/L22/README.md) 实现同一时钟上的限时收取子进程。
+
 ```sh
 python3 migration/arceos/io_audit.py --case ipc
 python3 migration/arceos/io_audit.py --case ipc --eager-fork
 ```
+
+IPC 默认在一次启动里预热 1 轮，再做 8 轮。要观察长时间重复登记，可在以上命令后加 `--deadline-rounds 1024`，取值 1 到 65536。父进程等子进程 10 毫秒，子进程等共享字 50 毫秒。每轮检查两种超时、递增的确认值和四项资源，长测只打印部分采样。最后一次显式通知让子进程正常退出。日志和摘要在 `build/arceos/io-audit-ipc.log` 与 `build/arceos/io-audit-ipc-result.json`。再次执行前请保留需要的日志。
+
+运行 `python3 migration/arceos/io_audit.py --case timers` 让七个父进程和一个末级进程共用同一到期时刻。建链后，最末进程先唤醒已经集合的七个父进程，确认它们再次阻塞后再等待共享字。只有七个父进程都核对过超时结果，末级进程才能退出。测试在同一次启动中建链、收取两次，比较清理后的资源。可加 `--eager-fork` 对照。
 
 测试用临时盘，在父进程收取退出状态前检查用户页回收，再核对定向唤醒、最后对端消失和三代进程之间的跨页传递。调度器仍按单核、每进程一个用户线程运行。不能将 `WAIT_WORD` 和 `WAKE_WORD` 当作完整 Linux futex 接口。
 

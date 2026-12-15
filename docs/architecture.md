@@ -34,6 +34,7 @@
 | COW 和按需堆 | [用户内存](../migration/arceos/src/memory.rs) · [堆](../migration/arceos/src/memory/heap.rs) | [内存设计](design/cow-lazy-heap.md) |
 | 私有和共享映射 | [系统调用](../migration/arceos/src/process/mapping.rs) · [区间和文件引用](../migration/arceos/src/memory/regions.rs) · [按需装页](../migration/arceos/src/memory/demand.rs) · [同一文件的共享页与写回](../migration/arceos/src/memory/shared.rs) | 未实现这组接口 |
 | 共享内存等待 | [对象和页偏移](../migration/arceos/src/memory/anonymous.rs) · [登记、定向通知与最后对端退出](../migration/arceos/src/process/word.rs) · [双向交接实验](../labs/L21/README.md) | 未实现这组接口 |
+| 限时等待 | [周期中断](../migration/arceos/src/process/timer.rs) · [子进程收取](../migration/arceos/src/process.rs) · [L22](../labs/L22/README.md) | 保留非阻塞、无限等待两种 waitpid |
 | 输入和管道 | [UART 中断](../migration/arceos/src/console/uart.rs) · [管道](../migration/arceos/src/pipe.rs) | [管道与重定向](design/pipe-and-shell.md) |
 
 在 ArceOS 上，用户任务退出要结束当前任务，不能调用会关闭整机的 `axstd::process::exit`。改动进程退出路径时，还要检查阻塞中的父进程、未关闭的管道端和已经删除名称的文件。

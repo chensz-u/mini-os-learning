@@ -11,14 +11,15 @@ def main():
     lessons = sorted((ROOT / "docs/lessons").glob("*.md"))
     if [p.name[:2] for p in lessons] != [f"{n:02}" for n in range(22)]:
         errors.append("Expected exactly lessons 00 through 21")
-    labs = range(1, 22)
+    labs = range(1, 23)
     for n in labs:
         if not (ROOT / f"labs/L{n:02}/README.md").is_file():
             errors.append(f"Missing lab L{n:02}")
-    # L21 starts from the shipping vmstat program. Broken context would
-    # prevent students from reaching the two methods they need to implement.
-    if subprocess.run(["git", "apply", "--check", "labs/L21/starter.patch"], cwd=ROOT).returncode:
-        errors.append("L21 starter no longer applies to the current vmstat relay")
+    # Students apply each starter independently to the shipping solution.
+    for lab in ("L21", "L22"):
+        patch = f"labs/{lab}/starter.patch"
+        if subprocess.run(["git", "apply", "--check", patch], cwd=ROOT).returncode:
+            errors.append(f"{lab} starter no longer applies")
     files = [ROOT / n for n in ["README.md", "CHANGELOG.md", "THIRD_PARTY.md"]]
     files += list((ROOT / "migration/arceos").glob("*.md"))
     files += list((ROOT / "docs").rglob("*.md")) + list((ROOT / "labs").rglob("*.md"))
