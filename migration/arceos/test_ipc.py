@@ -121,7 +121,15 @@ MINIOS ARCEOS process orphan-reaped pid=62 status=65
 MINIOS ARCEOS process waited parent=17 child=61 status=-11
 USER ipc fault-detach tasks=1 pages=512 heap=8500 data=17 tables=4
 """
-OK = BEGIN + EXCHANGE + REPLACE + WORDS + relay() + ORPHAN + END
+DEADLINES = (
+    'MINIOS ARCEOS process fork parent=17 child=70 mode=cow\n'
+    + ''.join(f'USER ipc cycle={i} worker=70 ack={i + 1} elapsed_ns={(i+1) * 51_000_000} '
+              'pages=533 heap=8900 data=24 tables=8\n' for i in range(9))
+    + 'MINIOS ARCEOS process exit pid=70 status=70\n'
+      'MINIOS ARCEOS process waited parent=17 child=70 status=70\n'
+      'USER ipc cycles=8 stale=0 tasks=1 pages=512 heap=8500 data=17 tables=4\n'
+)
+OK = BEGIN + EXCHANGE + REPLACE + WORDS + relay() + ORPHAN + DEADLINES + END
 
 
 class IpcEvidence(unittest.TestCase):
@@ -142,7 +150,7 @@ class IpcEvidence(unittest.TestCase):
     def test_wait_during_orphan_collection(self):
         rows = ORPHAN.splitlines(keepends=True)
         rows[7], rows[8] = rows[8], rows[7]
-        self.assertEqual(verify_ipc(OK.replace(ORPHAN, ''.join(rows)))['children'], 34)
+        self.assertEqual(verify_ipc(OK.replace(ORPHAN, ''.join(rows)))['children'], 35)
 
     def test_orphan_after_last_writer_fault(self):
         for old, new in [('blocked=62', 'blocked=17'), ('write address=0x712000', 'write address=0x710000'),
@@ -151,6 +159,16 @@ class IpcEvidence(unittest.TestCase):
                          ('orphan-reaped pid=62', 'orphan-reaped pid=61'), ('heap=8500', 'heap=8800')]:
             with self.subTest(old=old), self.assertRaises(ValueError):
                 verify_ipc(OK.replace(ORPHAN, ORPHAN.replace(old, new, 1)))
+
+    def test_deadline_rearm_and_resource_accounting(self):
+        for old, new in [('cycle=1 ', 'cycle=2 '), ('worker=70', 'worker=71'),
+                         ('ack=7 ', 'ack=8 '), ('elapsed_ns=51000000', 'elapsed_ns=49999999'),
+                         ('heap=8900', 'heap=8920'), ('cycles=8 stale=0', 'cycles=8 stale=1'),
+                         ('tasks=1 pages=512', 'tasks=1 pages=513')]:
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                verify_ipc(OK.replace(DEADLINES, DEADLINES.replace(old, new, 1)))
+        with self.assertRaises(ValueError):
+            verify_ipc(OK, deadline_rounds=128)
 
     def test_bad_retirement(self):
         for old, new in [('18/18', '18/19'), ('4/4', '4/5'), ('4/4', '5/5'),

@@ -646,5 +646,6 @@ pub extern "C" fn main(argc: usize, argv: usize) -> i32 {
         after.0, after.1, after.2, after.3
     );
     assert_eq!(after, base);
+    deadline::cycles();
     0
 }

@@ -2,6 +2,7 @@
 import argparse
 import datetime
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -19,10 +20,13 @@ CASES = {'fd': ('fd_lifecycle', ('fd_exec_check',)),
          'tty': ('console_wait', ())}
 
 
-def main(cases, eager=False):
+def main(cases, eager=False, deadline_rounds=8):
     out = ROOT / 'build/arceos'
     out.mkdir(parents=True, exist_ok=True)
     features = 'disk-io-audit,eager-fork' if eager else 'disk-io-audit'
+    # Cargo tracks option_env! in the dedicated probe. Ordinary Shell apps
+    # do not depend on this variable.
+    os.environ['MINIOS_DEADLINE_ROUNDS'] = str(deadline_rounds)
     target, packer = build(features, out / 'io-audit-build.log')
     binary = out / 'arceos_riscv64-qemu-virt.bin'
     for name in cases:
@@ -44,6 +48,9 @@ def main(cases, eager=False):
                 config = directory / 'map.conf'
                 record['sector'] = sector
                 record['rule'] = inject(command, config, 'read_aio', sector, once=True)
+            timeout = max(900, deadline_rounds // 5) if name == 'ipc' else 900
+            if name == 'ipc':
+                record.update(deadline_rounds=deadline_rounds, timeout_seconds=timeout)
             with serial.open('wb') as log:
                 if name == 'tty':
                     exchange(command, log, [(b' send=A', b'A'), (b' send=B', b'B'),
@@ -51,7 +58,7 @@ def main(cases, eager=False):
                     status = 0
                 else:
                     status = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT,
-                                            stdin=subprocess.DEVNULL, timeout=900).returncode
+                                            stdin=subprocess.DEVNULL, timeout=timeout).returncode
             record['qemu_exit'] = status
             text = serial.read_text(errors='replace')
             if status:
@@ -61,7 +68,7 @@ def main(cases, eager=False):
                 record['verified'] = verify_mmap(text, sector, 'eager' if eager else 'cow')
             elif name == 'ipc':
                 from ipc_acceptance import verify_ipc
-                record['verified'] = verify_ipc(text, 'eager' if eager else 'cow')
+                record['verified'] = verify_ipc(text, 'eager' if eager else 'cow', deadline_rounds)
             else:
                 record['verified'] = verify_tty(text) if name == 'tty' else verify(name, text)
             record['fs_check'] = subprocess.check_output([packer, image, '--check'], text=True).strip()
@@ -83,7 +90,10 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--case', choices=CASES)
     parser.add_argument('--eager-fork', action='store_true', help='exercise memory tests with private copies at fork')
+    parser.add_argument('--deadline-rounds', type=int, help='1..65536 timed IPC cycles after warmup (default 8)')
     args = parser.parse_args()
+    if args.deadline_rounds is not None and (args.case != 'ipc' or not 1 <= args.deadline_rounds <= 65536):
+        parser.error('--deadline-rounds requires --case ipc and 1..65536 rounds')
     if args.eager_fork and args.case not in ('mmap', 'ipc'):
         parser.error('--eager-fork requires --case mmap or --case ipc')
-    main([args.case] if args.case else CASES, args.eager_fork)
+    main([args.case] if args.case else CASES, args.eager_fork, args.deadline_rounds or 8)

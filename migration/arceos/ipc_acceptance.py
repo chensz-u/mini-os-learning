@@ -3,7 +3,7 @@ import re
 from io_acceptance import one
 
 
-def verify_ipc(text, mode='cow'):
+def verify_ipc(text, mode='cow', deadline_rounds=8):
     if re.search(r'panic|Unhandled trap|MINIOS ARCEOS (disk (error|state=aborted)|user trap|exit writeback)', text, re.I):
         raise ValueError('unexpected disk failure, trap or panic')
     lines = text.splitlines()
@@ -158,8 +158,33 @@ def verify_ipc(text, mode='cow'):
     final = take(r'USER ipc fault-detach tasks=1 pages=(\d+) heap=(\d+) data=(\d+) tables=(\d+)')
     if tuple(map(int, final)) != stable:
         raise ValueError('orphan cleanup changed resources')
+    worker = fork()
+    active = None
+    last = 0
+    stride = max(1, deadline_rounds // 64)
+    for i in range(deadline_rounds + 1):
+        if i % stride and i != deadline_rounds:
+            continue
+        elapsed, *sample = map(int, take(
+            fr'USER ipc cycle={i} worker={worker} ack={i+1} elapsed_ns=(\d+) '
+            r'pages=(\d+) heap=(\d+) data=(\d+) tables=(\d+)'))
+        if elapsed <= last or elapsed < (i+1) * 50_000_000:
+            raise ValueError('missing or shortened timeout cycle')
+        last = elapsed
+        if not i:
+            active = sample
+            if any(x <= y for x, y in zip(active, stable)):
+                raise ValueError('expected a live child and materialized shared page')
+        elif active != sample:
+            raise ValueError('resource drift while rearming deadline')
+    take(f'MINIOS ARCEOS process exit pid={worker} status=70')
+    wait(worker, 70)
+    final = take(fr'USER ipc cycles={deadline_rounds} stale=0 tasks=1 pages=(\d+) heap=(\d+) data=(\d+) tables=(\d+)')
+    if tuple(map(int, final)) != stable:
+        raise ValueError('deadline test retained resources')
     take(f'MINIOS ARCEOS process exit pid={parent} status=0')
     take('MINIOS ARCEOS io-init stopped status=0')
     if next(events, None) is not None:
         raise ValueError('unexpected trailing ipc event')
-    return dict(mode=mode, root=int(parent), children=len(children), baseline=baseline, rounds=8, stable=stable)
+    return dict(mode=mode, root=int(parent), children=len(children), baseline=baseline, rounds=8, stable=stable,
+                deadline_rounds=deadline_rounds, active=active, elapsed_ns=last)
