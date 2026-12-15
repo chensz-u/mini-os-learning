@@ -454,6 +454,42 @@ fn word_contract() {
     println!("USER ipc word last={} count=1 duplicate=0", last);
 }
 
+// The lower slot parks on a separate gate first. Only after the higher
+// slot is asleep on key do we let the lower slot join it.
+fn registration_order() {
+    let key = map(1, SHARED);
+    let mut readers = [0; 2];
+    for (i, pid) in readers.iter_mut().enumerate() {
+        let child = fork();
+        if child == 0 {
+            if i == 0 {
+                assert_eq!(wait_word(key + 4, 0), 0);
+            }
+            assert_eq!(wait_word(key, 0), 0);
+            exit(66);
+        }
+        assert!(child > 0);
+        *pid = child as usize;
+        blocked(*pid);
+    }
+    assert_eq!(wake_word(key + 4, 1), 1);
+    blocked(readers[0]);
+    assert_eq!(wake_word(key, 1), 1);
+    let mut status = 0;
+    let first = waitpid(usize::MAX, &mut status) as usize;
+    println!(
+        "USER ipc fifo registered={},{} first={} status={}",
+        readers[1], readers[0], first, status
+    );
+    assert_eq!(status, 66);
+    assert_eq!(first, readers[1]);
+    blocked(readers[0]);
+    assert_eq!(wake_word(key, 1), 1);
+    wait(readers[0], 66);
+    assert_eq!(wake_word(key, 1), 0);
+    release(key, 1);
+}
+
 fn word_detach() {
     let start = map(3, SHARED);
     let key = start + PAGE;
@@ -573,6 +609,7 @@ pub extern "C" fn main(argc: usize, argv: usize) -> i32 {
     replace();
     word_contract();
     word_detach();
+    registration_order();
     relay(0);
     let base = memory();
     println!(

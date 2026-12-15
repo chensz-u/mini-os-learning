@@ -97,6 +97,14 @@ def verify_ipc(text, mode='cow'):
         wait(peer, status)
         take(f'USER ipc word detached={peer} {event}')
 
+    later = fork()
+    earlier = fork()
+    take(f'MINIOS ARCEOS process exit pid={earlier} status=66')
+    wait(earlier, 66)
+    take(f'USER ipc fifo registered={earlier},{later} first={earlier} status=66')
+    take(f'MINIOS ARCEOS process exit pid={later} status=66')
+    wait(later, 66)
+
     stable = None
     for i in range(9):
         middle = fork()

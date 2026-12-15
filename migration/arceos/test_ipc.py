@@ -67,6 +67,13 @@ MINIOS ARCEOS process fork parent=17 child=53 mode=cow
 MINIOS ARCEOS process exit pid=53 status=63
 MINIOS ARCEOS process waited parent=17 child=53 status=63
 USER ipc word detached=53 exited=-32
+MINIOS ARCEOS process fork parent=17 child=54 mode=cow
+MINIOS ARCEOS process fork parent=17 child=55 mode=cow
+MINIOS ARCEOS process exit pid=55 status=66
+MINIOS ARCEOS process waited parent=17 child=55 status=66
+USER ipc fifo registered=55,54 first=55 status=66
+MINIOS ARCEOS process exit pid=54 status=66
+MINIOS ARCEOS process waited parent=17 child=54 status=66
 """
 
 
@@ -113,7 +120,7 @@ class IpcEvidence(unittest.TestCase):
     def test_wait_during_orphan_collection(self):
         rows = ORPHAN.splitlines(keepends=True)
         rows[7], rows[8] = rows[8], rows[7]
-        self.assertEqual(verify_ipc(OK.replace(ORPHAN, ''.join(rows)))['children'], 29)
+        self.assertEqual(verify_ipc(OK.replace(ORPHAN, ''.join(rows)))['children'], 31)
 
     def test_orphan_after_last_writer_fault(self):
         for old, new in [('blocked=62', 'blocked=17'), ('write address=0x712000', 'write address=0x710000'),
@@ -143,7 +150,8 @@ class IpcEvidence(unittest.TestCase):
                 verify_ipc(OK.replace(old, new, 1))
 
     def test_word_peer_identity_and_wake_limit(self):
-        for old, new in [('neighbors=0', 'neighbors=1'), ('batch=2', 'batch=1'), ('blocked=27,28', 'blocked=27,27'),
+        for old, new in [('registered=55,54', 'registered=54,55'), ('first=55', 'first=54'),
+                         ('neighbors=0', 'neighbors=1'), ('batch=2', 'batch=1'), ('blocked=27,28', 'blocked=27,27'),
                          ('pending=27', 'pending=28'), ('count=1', 'count=2'), ('still-blocked=1', 'still-blocked=0'),
                          ('mismatch=-11', 'mismatch=0'), ('unmapped=-32', 'unmapped=0'),
                          ('replacement=0', 'replacement=1'), ('exited=-32', 'exited=0'),

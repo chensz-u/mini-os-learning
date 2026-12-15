@@ -5,11 +5,57 @@ use crate::memory::SharedWord;
 use kspin::SpinNoIrq;
 use mini_abi::{EAGAIN, EINVAL, EPIPE};
 
-// A waiting process keeps its own slot. Taking the key commits a wake even
-// when the waiter has not yet entered the ArceOS queue. Keep this lock
-// separate: the wait predicate must not acquire TABLE during mapping teardown.
-static PENDING: SpinNoIrq<[Option<SharedWord>; CAPACITY]> =
-    SpinNoIrq::new([const { None }; CAPACITY]);
+struct Registration {
+    slot: usize,
+    word: SharedWord,
+}
+
+// FIFO selection, independent of PID or task slot. A waiter cannot reuse
+// its slot before consuming its result, even if notified before queue entry.
+struct Pending {
+    ordered: [Option<Registration>; CAPACITY],
+    results: [Option<isize>; CAPACITY],
+}
+
+static PENDING: SpinNoIrq<Pending> = SpinNoIrq::new(Pending {
+    ordered: [const { None }; CAPACITY],
+    results: [None; CAPACITY],
+});
+
+impl Pending {
+    fn register(&mut self, entry: Registration) {
+        debug_assert!(self.results[entry.slot].is_none());
+        let free = self
+            .ordered
+            .iter_mut()
+            .find(|r| r.is_none())
+            .expect("at most one registration per process");
+        *free = Some(entry);
+    }
+
+    // Resolve each wait at most once and compact the survivors in order.
+    // No allocation, no sequence counter and no queue lock under PENDING.
+    fn finish(
+        &mut self,
+        mut decide: impl FnMut(&Registration) -> Option<isize>,
+    ) -> [bool; CAPACITY] {
+        let mut notify = [false; CAPACITY];
+        let mut dst = 0;
+        for src in 0..CAPACITY {
+            let Some(entry) = self.ordered[src].take() else {
+                break;
+            };
+            if let Some(result) = decide(&entry) {
+                self.results[entry.slot] = Some(result);
+                notify[entry.slot] = true;
+            } else {
+                self.ordered[dst] = Some(entry);
+                dst += 1;
+            }
+        }
+        notify
+    }
+}
 
 // A per-slot queue lets a wake leave every unselected task asleep. The
 // process cannot be reaped or move to another slot while inside wait_io.
@@ -24,19 +70,18 @@ fn notify(selected: [bool; CAPACITY]) {
     }
 }
 
-/// Only committed munmap, exec and exit can remove another process's last
-/// access to a word. Leave its key installed so the waiter returns EPIPE.
+/// An explicit wake has already removed its registration, so it wins
+/// over a later peer detach, even if the waiter has not run yet.
 pub(super) fn after_detach() {
     let selected = PENDING
         .lock()
-        .each_ref()
-        .map(|entry| entry.as_ref().is_some_and(|word| !word.has_peer()));
+        .finish(|entry| (!entry.word.has_peer()).then_some(EPIPE));
     notify(selected);
 }
 
 pub(super) fn wait(pid: usize, address: usize, expected: usize) -> Result<isize, isize> {
     let expected = u32::try_from(expected).map_err(|_| EINVAL)?;
-    let (slot, word) = {
+    let slot = {
         // Single hart: a peer cannot store or wake between comparison and
         // registration while TABLE masks interrupts and preemption.
         let table = TABLE.lock();
@@ -52,18 +97,15 @@ pub(super) fn wait(pid: usize, address: usize, expected: usize) -> Result<isize,
         if !word.has_peer() {
             return Err(EPIPE);
         }
-        PENDING.lock()[slot] = Some(word.clone());
-        (slot, word)
+        PENDING.lock().register(Registration { slot, word });
+        slot
     };
 
     wait_io(pid, &QUEUES[slot], || {
-        PENDING.lock()[slot].is_none() || !word.has_peer()
+        PENDING.lock().results[slot].is_some()
     });
-    // An explicit wake wins even if its sender detached immediately after.
-    if PENDING.lock()[slot].take().is_some() {
-        return Err(EPIPE);
-    }
-    Ok(0)
+    let status = PENDING.lock().results[slot].take().expect("completed wait");
+    if status < 0 { Err(status) } else { Ok(status) }
 }
 
 pub(super) fn wake(pid: usize, address: usize, limit: usize) -> Result<isize, isize> {
@@ -75,17 +117,14 @@ pub(super) fn wake(pid: usize, address: usize, limit: usize) -> Result<isize, is
     let _guard = kernel_guard::NoPreemptIrqSave::new();
     let word = with_memory(pid, |space| space.shared_word(address))?;
     let mut count = 0;
-    let mut selected = [false; CAPACITY];
-    for (slot, entry) in PENDING.lock().iter_mut().enumerate() {
-        if entry.as_ref().is_some_and(|key| key.matches(&word)) {
-            *entry = None;
-            selected[slot] = true;
+    let selected = PENDING.lock().finish(|entry| {
+        if count < limit && entry.word.matches(&word) {
             count += 1;
-            if count == limit {
-                break;
-            }
+            Some(0)
+        } else {
+            None
         }
-    }
+    });
     notify(selected);
     Ok(count as isize)
 }
