@@ -17,6 +17,7 @@ CASES = {'fd': ('fd_lifecycle', ('fd_exec_check',)),
          'pipe': ('pipe_lifecycle', ('pipe_exec_check', 'fault')),
          'mmap': ('map_lifecycle', ('exec_child',)),
          'ipc': ('map_ipc', ()),
+         'timers': ('wait_tree', ()),
          'tty': ('console_wait', ())}
 
 
@@ -66,6 +67,9 @@ def main(cases, eager=False, deadline_rounds=8):
             if name == 'mmap':
                 from mmap_acceptance import verify_mmap
                 record['verified'] = verify_mmap(text, sector, 'eager' if eager else 'cow')
+            elif name == 'timers':
+                from timer_acceptance import verify_timers
+                record['verified'] = verify_timers(text, 'eager' if eager else 'cow')
             elif name == 'ipc':
                 from ipc_acceptance import verify_ipc
                 record['verified'] = verify_ipc(text, 'eager' if eager else 'cow', deadline_rounds)
@@ -94,6 +98,6 @@ if __name__ == '__main__':
     args = parser.parse_args()
     if args.deadline_rounds is not None and (args.case != 'ipc' or not 1 <= args.deadline_rounds <= 65536):
         parser.error('--deadline-rounds requires --case ipc and 1..65536 rounds')
-    if args.eager_fork and args.case not in ('mmap', 'ipc'):
-        parser.error('--eager-fork requires --case mmap or --case ipc')
+    if args.eager_fork and args.case not in ('mmap', 'ipc', 'timers'):
+        parser.error('--eager-fork requires --case mmap, --case ipc or --case timers')
     main([args.case] if args.case else CASES, args.eager_fork, args.deadline_rounds or 8)
