@@ -181,6 +181,8 @@ pub const WAKE_WORD: usize = 1018;
 pub const WAIT_WORD_UNTIL: usize = 1019;
 /// Nanoseconds on this boot's monotonic clock. All arguments reserved (zero).
 pub const MONOTONIC_NS: usize = 1020;
+/// Wait for a child with a monotonic deadline in nanoseconds.
+pub const WAITPID_UNTIL: usize = 1021;
 pub const DIRECTORY_ABI_VERSION: usize = 1;
 pub const PATH_MAX: usize = 255;
 pub const NAME_MAX: usize = 27;

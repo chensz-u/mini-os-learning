@@ -87,6 +87,17 @@ MINIOS ARCEOS process fork parent=17 child=58 mode=cow
 MINIOS ARCEOS process exit pid=58 status=69
 MINIOS ARCEOS process waited parent=17 child=58 status=69
 USER ipc timed detached=58 wait=-32
+MINIOS ARCEOS process fork parent=17 child=59 mode=cow
+MINIOS ARCEOS process fork parent=17 child=60 mode=cow
+MINIOS ARCEOS process exit pid=60 status=73
+USER ipc join target=59 other=60 elapsed_ns=40000000 timeout=-110 status=12345 poll=-11
+MINIOS ARCEOS process wait-rejected parent=17 target=60 error=-14
+MINIOS ARCEOS process waited parent=17 child=60 status=73
+USER ipc join any=60 status=73 expired=-110 kept=73
+USER ipc join observed parent=17 child=59
+MINIOS ARCEOS process exit pid=59 status=72
+MINIOS ARCEOS process waited parent=17 child=59 status=72
+USER ipc join retry=59 status=72 duplicate=-10 kept=72 invalid=-22
 """
 
 
@@ -125,7 +136,8 @@ DEADLINES = (
     'MINIOS ARCEOS process fork parent=17 child=70 mode=cow\n'
     + ''.join(f'USER ipc cycle={i} worker=70 ack={i + 1} elapsed_ns={(i+1) * 51_000_000} '
               'pages=533 heap=8900 data=24 tables=8\n' for i in range(9))
-    + 'MINIOS ARCEOS process exit pid=70 status=70\n'
+    + 'USER ipc joins=9 worker=70 status=12345 min_ns=10000000\n'
+      'MINIOS ARCEOS process exit pid=70 status=70\n'
       'MINIOS ARCEOS process waited parent=17 child=70 status=70\n'
       'USER ipc cycles=8 stale=0 tasks=1 pages=512 heap=8500 data=17 tables=4\n'
 )
@@ -147,10 +159,18 @@ class IpcEvidence(unittest.TestCase):
             with self.subTest(old=old), self.assertRaises(ValueError):
                 verify_ipc(OK.replace(old, new, 1))
 
+    def test_join_timeout_preserves_status_and_sibling(self):
+        for old, new in [('target=59 other=60', 'target=60 other=59'), ('elapsed_ns=40000000 ', 'elapsed_ns=39999999 '),
+                         ('status=12345', 'status=0'), ('any=60', 'any=59'), ('kept=73', 'kept=0'),
+                         ('observed parent=17 child=59', 'observed parent=17 child=60'),
+                         ('retry=59', 'retry=60'), ('duplicate=-10', 'duplicate=0')]:
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                verify_ipc(OK.replace(old, new))
+
     def test_wait_during_orphan_collection(self):
         rows = ORPHAN.splitlines(keepends=True)
         rows[7], rows[8] = rows[8], rows[7]
-        self.assertEqual(verify_ipc(OK.replace(ORPHAN, ''.join(rows)))['children'], 35)
+        self.assertEqual(verify_ipc(OK.replace(ORPHAN, ''.join(rows)))['children'], 37)
 
     def test_orphan_after_last_writer_fault(self):
         for old, new in [('blocked=62', 'blocked=17'), ('write address=0x712000', 'write address=0x710000'),
@@ -163,6 +183,7 @@ class IpcEvidence(unittest.TestCase):
     def test_deadline_rearm_and_resource_accounting(self):
         for old, new in [('cycle=1 ', 'cycle=2 '), ('worker=70', 'worker=71'),
                          ('ack=7 ', 'ack=8 '), ('elapsed_ns=51000000', 'elapsed_ns=49999999'),
+                         ('joins=9', 'joins=8'), ('min_ns=10000000', 'min_ns=9999999'),
                          ('heap=8900', 'heap=8920'), ('cycles=8 stale=0', 'cycles=8 stale=1'),
                          ('tasks=1 pages=512', 'tasks=1 pages=513')]:
             with self.subTest(old=old), self.assertRaises(ValueError):

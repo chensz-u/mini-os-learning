@@ -6,25 +6,9 @@ use axhal::time::monotonic_time_nanos as now;
 use kspin::SpinNoIrq;
 use mini_abi::{EAGAIN, EINVAL, EPIPE, ETIMEDOUT};
 
-// QEMU virt RV64: supervisor timer interrupt. Keep the registered ArceOS
-// handler responsible for rearming the hardware and scheduling each tick.
-const TIMER_IRQ: usize = (1 << (usize::BITS - 1)) | 5;
-static ARCEOS_TICK: SpinNoIrq<Option<fn()>> = SpinNoIrq::new(None);
-
-pub(crate) fn init_word_timer() {
-    // The guard prevents delivery between taking and replacing the handler.
-    let mut saved = ARCEOS_TICK.lock();
-    assert!(saved.is_none());
-    *saved = Some(axhal::irq::unregister(TIMER_IRQ).expect("ArceOS periodic timer"));
-    assert!(axhal::irq::register(TIMER_IRQ, tick));
-}
-
-fn tick() {
-    let previous = ARCEOS_TICK.lock().expect("timer installed");
-    previous();
+pub(super) fn expire(at: u64) {
     let selected = {
         let mut pending = PENDING.lock();
-        let at = now();
         if at < pending.earliest {
             return;
         }

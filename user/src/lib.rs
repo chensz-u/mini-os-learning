@@ -219,6 +219,14 @@ pub fn waitpid(pid: usize, status: &mut i32) -> isize {
         yield_now();
     }
 }
+/// A timeout never consumes the child's status. A ready child takes
+/// precedence over the deadline. Older kernels return ENOSYS.
+pub fn waitpid_until(pid: usize, status: &mut i32, deadline_ns: usize) -> isize {
+    syscall(
+        WAITPID_UNTIL,
+        [pid, status as *mut i32 as usize, deadline_ns],
+    )
+}
 pub unsafe fn arg<'a>(index: usize, argc: usize, argv: usize) -> Option<&'a str> {
     if index >= argc {
         return None;

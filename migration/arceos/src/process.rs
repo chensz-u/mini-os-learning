@@ -3,16 +3,17 @@ use crate::{
     memory::UserMemory,
     userspace::{self, Completion},
 };
-use axhal::{context::TrapFrame, paging::MappingFlags};
+use axhal::{context::TrapFrame, paging::MappingFlags, time::monotonic_time_nanos as now};
 use core::sync::atomic::Ordering;
 use kspin::SpinNoIrq;
 use std::{println, sync::Arc};
 
 mod fd;
 mod mapping;
+mod timer;
 mod word;
 pub(crate) use crate::memory::memory_error;
-pub(crate) use word::init_word_timer;
+pub(crate) use timer::init_timer;
 #[cfg(feature = "disk-shell")]
 mod filesystem;
 #[cfg(feature = "disk-shell")]
@@ -38,6 +39,7 @@ struct Process {
     pid: usize,
     parent: usize,
     state: usize,
+    child_deadline: Option<u64>,
     status: i32,
     task: axtask::AxTaskWeak,
     blocked_observed: bool,
@@ -255,6 +257,7 @@ fn fork(pid: usize, frame: &TrapFrame) -> isize {
         pid: child,
         parent: pid,
         state: mini_abi::TASK_RUNNING,
+        child_deadline: None,
         status: 0,
         task: Arc::downgrade(&task),
         blocked_observed: false,
@@ -296,9 +299,15 @@ fn child_ready(parent: usize, requested: usize) -> bool {
         .any(|p| p.completion.reaped.load(Ordering::Acquire))
 }
 
-fn wait(pid: usize, requested: usize, status: usize, blocking: bool) -> isize {
+enum Wait {
+    Poll,
+    Block,
+    Until(u64),
+}
+
+fn wait(pid: usize, requested: usize, status: usize, mode: Wait) -> isize {
+    let mut table = TABLE.lock();
     loop {
-        let mut table = TABLE.lock();
         let matches =
             |p: &Process| p.parent == pid && (requested == usize::MAX || p.pid == requested);
         if !table.iter().flatten().any(matches) {
@@ -332,7 +341,6 @@ fn wait(pid: usize, requested: usize, status: usize, blocking: bool) -> isize {
             let injected: Option<axerrno::AxResult<()>> = None;
             if let Err(error) = injected.unwrap_or_else(|| space.write_user(status.into(), &bytes))
             {
-                parent.state = mini_abi::TASK_RUNNING;
                 let error = memory_error(error);
                 println!(
                     "MINIOS ARCEOS process wait-failed parent={pid} child={child_pid} error={error} zombie=preserved"
@@ -340,12 +348,6 @@ fn wait(pid: usize, requested: usize, status: usize, blocking: bool) -> isize {
                 return error;
             }
             let child = table[slot].take().unwrap();
-            table
-                .iter_mut()
-                .flatten()
-                .find(|p| p.pid == pid)
-                .unwrap()
-                .state = mini_abi::TASK_RUNNING;
             drop(table);
             let result = child.pid;
             println!(
@@ -355,18 +357,26 @@ fn wait(pid: usize, requested: usize, status: usize, blocking: bool) -> isize {
             drop(child);
             return result as isize;
         }
-        if !blocking {
-            return mini_abi::EAGAIN;
-        }
-        table
-            .iter_mut()
-            .flatten()
-            .find(|p| p.pid == pid)
-            .unwrap()
-            .state = mini_abi::TASK_WAITING;
+        // A completed child wins at the locked check, including for a
+        // deadline of zero. Expiry never writes status or removes a child.
+        let deadline = match mode {
+            Wait::Poll => return mini_abi::EAGAIN,
+            Wait::Block => None,
+            Wait::Until(at) if now() >= at => return mini_abi::ETIMEDOUT,
+            Wait::Until(at) => Some(at),
+        };
+        let parent = table.iter_mut().flatten().find(|p| p.pid == pid).unwrap();
+        parent.child_deadline = deadline;
+        parent.state = mini_abi::TASK_WAITING;
         println!("MINIOS ARCEOS process parked parent={pid} target={requested}");
         drop(table);
-        EVENTS.wait_until(|| child_ready(pid, requested));
+        // Recheck the clock under the queue lock too. A tick between
+        // dropping TABLE and joining EVENTS must not be lost.
+        EVENTS.wait_until(|| child_ready(pid, requested) || deadline.is_some_and(|at| now() >= at));
+        table = TABLE.lock();
+        let parent = table.iter_mut().flatten().find(|p| p.pid == pid).unwrap();
+        parent.child_deadline = None;
+        parent.state = mini_abi::TASK_RUNNING;
     }
 }
 
@@ -473,7 +483,7 @@ pub fn syscall(pid: usize, frame: &TrapFrame, number: usize) -> isize {
             if [frame.regs.a0, frame.regs.a1, frame.regs.a2] != [0; 3] {
                 return mini_abi::EINVAL;
             }
-            isize::try_from(axhal::time::monotonic_time_nanos()).unwrap_or(mini_abi::ERANGE)
+            isize::try_from(now()).unwrap_or(mini_abi::ERANGE)
         }
         mini_abi::WAIT_WORD | mini_abi::WAIT_WORD_UNTIL => {
             let until = (number == mini_abi::WAIT_WORD_UNTIL).then_some(frame.regs.a2);
@@ -505,12 +515,15 @@ pub fn syscall(pid: usize, frame: &TrapFrame, number: usize) -> isize {
             }
             fork(pid, frame)
         }
-        mini_abi::WAITPID | mini_abi::WAITPID_BLOCK => wait(
-            pid,
-            frame.regs.a0,
-            frame.regs.a1,
-            number == mini_abi::WAITPID_BLOCK,
-        ),
+        mini_abi::WAITPID | mini_abi::WAITPID_BLOCK | mini_abi::WAITPID_UNTIL => {
+            let mode = match number {
+                mini_abi::WAITPID => Wait::Poll,
+                mini_abi::WAITPID_BLOCK => Wait::Block,
+                _ if frame.regs.a2 <= isize::MAX as usize => Wait::Until(frame.regs.a2 as u64),
+                _ => return mini_abi::EINVAL,
+            };
+            wait(pid, frame.regs.a0, frame.regs.a1, mode)
+        }
         mini_abi::VMSTAT => {
             if frame.regs.a1 != core::mem::size_of::<mini_abi::VmInfo>() || frame.regs.a2 != 1 {
                 return mini_abi::EINVAL;
@@ -586,6 +599,7 @@ pub(crate) fn supervise(
             pid,
             parent: 0,
             state: mini_abi::TASK_RUNNING,
+            child_deadline: None,
             status: 0,
             task: Arc::downgrade(&task),
             blocked_observed: false,

@@ -30,7 +30,7 @@ mod boot;
 #[cfg(feature = "user-shell")]
 #[unsafe(no_mangle)]
 fn main() {
-    process::init_word_timer();
+    process::init_timer();
     if let Err((stage, errno)) = boot::run() {
         println!("MINIOS ARCEOS boot failed stage={stage} errno={errno}");
     }
@@ -39,7 +39,7 @@ fn main() {
 #[cfg(not(feature = "user-shell"))]
 #[unsafe(no_mangle)]
 fn main() {
-    process::init_word_timer();
+    process::init_timer();
     println!("MINIOS ARCEOS migration-v1 begin");
     let command = Command::parse("echo 'hello MiniOS' \"\"").unwrap();
     let args = command.args();

@@ -122,6 +122,19 @@ def verify_ipc(text, mode='cow', deadline_rounds=8):
     wait(detached, 69)
     take(f'USER ipc timed detached={detached} wait=-32')
 
+    target, sibling = fork(), fork()
+    take(f'MINIOS ARCEOS process exit pid={sibling} status=73')
+    elapsed, = take(fr'USER ipc join target={target} other={sibling} elapsed_ns=(\d+) timeout=-110 status=12345 poll=-11')
+    if int(elapsed) < 40_000_000:
+        raise ValueError('waitpid timed out before the requested deadline')
+    take(f'MINIOS ARCEOS process wait-rejected parent={parent} target={sibling} error=-14')
+    wait(sibling, 73)
+    take(f'USER ipc join any={sibling} status=73 expired=-110 kept=73')
+    take(f'USER ipc join observed parent={parent} child={target}')
+    take(f'MINIOS ARCEOS process exit pid={target} status=72')
+    wait(target, 72)
+    take(f'USER ipc join retry={target} status=72 duplicate=-10 kept=72 invalid=-22')
+
     stable = None
     for i in range(9):
         middle = fork()
@@ -177,6 +190,9 @@ def verify_ipc(text, mode='cow', deadline_rounds=8):
                 raise ValueError('expected a live child and materialized shared page')
         elif active != sample:
             raise ValueError('resource drift while rearming deadline')
+    shortest, = take(fr'USER ipc joins={deadline_rounds + 1} worker={worker} status=12345 min_ns=(\d+)')
+    if int(shortest) < 10_000_000:
+        raise ValueError('worker join timed out early')
     take(f'MINIOS ARCEOS process exit pid={worker} status=70')
     wait(worker, 70)
     final = take(fr'USER ipc cycles={deadline_rounds} stale=0 tasks=1 pages=(\d+) heap=(\d+) data=(\d+) tables=(\d+)')
@@ -187,4 +203,4 @@ def verify_ipc(text, mode='cow', deadline_rounds=8):
     if next(events, None) is not None:
         raise ValueError('unexpected trailing ipc event')
     return dict(mode=mode, root=int(parent), children=len(children), baseline=baseline, rounds=8, stable=stable,
-                deadline_rounds=deadline_rounds, active=active, elapsed_ns=last)
+                deadline_rounds=deadline_rounds, active=active, elapsed_ns=last, min_join_ns=int(shortest))

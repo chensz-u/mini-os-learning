@@ -614,6 +614,7 @@ pub extern "C" fn main(argc: usize, argv: usize) -> i32 {
     word_detach();
     registration_order();
     deadline::check();
+    deadline::join();
     relay(0);
     let base = memory();
     println!(

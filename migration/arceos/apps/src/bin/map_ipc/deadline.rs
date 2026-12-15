@@ -113,10 +113,21 @@ pub(super) fn cycles() {
     assert!(worker > 0);
     blocked(worker as usize);
     let mut live = None;
+    let mut status = 12345;
+    let mut shortest = usize::MAX;
     let start = monotonic_ns().unwrap();
     for i in 0..=rounds {
         let limit = monotonic_ns().unwrap() + LONG;
         assert_eq!(wake_word(key, 1), 1);
+        // The worker cannot exit before the final wake. Let the parent's
+        // shorter child deadline run alongside the worker's word timer.
+        let sent = monotonic_ns().unwrap();
+        let until = sent + 10_000_000;
+        let joined = waitpid_until(worker as usize, &mut status, until);
+        let resumed = monotonic_ns().unwrap();
+        assert_eq!((joined, status), (ETIMEDOUT, 12345));
+        assert!(resumed >= until);
+        shortest = shortest.min(resumed - sent);
         let value = loop {
             let current = unsafe { word(ack) }.load(Acquire);
             if current != i as u32 {
@@ -136,8 +147,18 @@ pub(super) fn cycles() {
             );
         }
     }
+    println!(
+        "USER ipc joins={} worker={} status={} min_ns={}",
+        rounds + 1,
+        worker,
+        status,
+        shortest
+    );
     assert_eq!(wake_word(key, 1), 1);
-    wait(worker as usize, 70);
+    let until = monotonic_ns().unwrap() + LONG;
+    assert_eq!(waitpid_until(worker as usize, &mut status, until), worker);
+    assert_eq!(status, 70);
+    assert_eq!(waitpid(worker as usize, &mut status), ECHILD);
     let stale = wake_word(key, 1);
     assert_eq!(stale, 0);
     release(key, 1);
@@ -148,4 +169,71 @@ pub(super) fn cycles() {
         rounds, stale, after.0, after.1, after.2, after.3
     );
     assert_eq!(after, before);
+}
+
+// Only the parent can release the target. An unrelated zombie must not
+// satisfy the first wait or disappear on a bad status pointer.
+pub(super) fn join() {
+    let key = map(1, SHARED);
+    let parent = getpid() as usize;
+    let target = fork();
+    if target == 0 {
+        let until = monotonic_ns().unwrap() + LONG;
+        assert_eq!(wait_word_until(key, 0, until), 0);
+        blocked(parent);
+        println!(
+            "USER ipc join observed parent={} child={}",
+            parent,
+            getpid()
+        );
+        exit(72);
+    }
+    assert!(target > 0);
+    let target = target as usize;
+    blocked(target);
+    let other = fork();
+    if other == 0 {
+        exit(73);
+    }
+    assert!(other > 0);
+    assert_eq!(zombie(other as usize), 3);
+    let mut status = 12345;
+    let start = monotonic_ns().unwrap();
+    let timeout = waitpid_until(target, &mut status, start + SHORT);
+    let elapsed = monotonic_ns().unwrap() - start;
+    assert_eq!(timeout, ETIMEDOUT);
+    assert!(elapsed >= SHORT);
+    assert_eq!(status, 12345);
+    let poll = syscall(WAITPID, [target, &mut status as *mut i32 as usize, 0]);
+    assert_eq!((poll, status), (EAGAIN, 12345));
+    println!(
+        "USER ipc join target={} other={} elapsed_ns={} timeout={} status={} poll={}",
+        target, other, elapsed, timeout, status, poll
+    );
+
+    assert_eq!(syscall(WAITPID_UNTIL, [other as usize, 0, 0]), EFAULT);
+    let any = waitpid_until(usize::MAX, &mut status, monotonic_ns().unwrap() + LONG);
+    assert_eq!((any, status), (other, 73));
+    let first = status;
+    let expired = waitpid_until(usize::MAX, &mut status, 0);
+    assert_eq!((expired, status), (ETIMEDOUT, first));
+    println!(
+        "USER ipc join any={} status={} expired={} kept={}",
+        any, first, expired, status
+    );
+
+    let invalid = waitpid_until(target, &mut status, usize::MAX);
+    assert_eq!((invalid, status), (EINVAL, first));
+    assert_eq!(wake_word(key, 1), 1);
+    let retry = waitpid_until(target, &mut status, monotonic_ns().unwrap() + LONG);
+    assert_eq!((retry, status), (target as isize, 72));
+    let last = status;
+    let duplicate = waitpid_until(target, &mut status, 0);
+    assert_eq!((duplicate, status), (ECHILD, last));
+    println!(
+        "USER ipc join retry={} status={} duplicate={} kept={} invalid={}",
+        retry, last, duplicate, status, invalid
+    );
+    release(key, 1);
+    assert_eq!(tasks().1, 1);
 }
