@@ -227,6 +227,13 @@ impl UserMemory {
         lower(start)..lower(end)
     }
 
+    // For a nonempty byte range, one missing record means a page must fault in.
+    fn resident_range(&self, start: usize, end: usize) -> Option<core::ops::Range<usize>> {
+        let first = start & !(PAGE - 1);
+        let range = self.frame_range(first, end);
+        (range.len() == (end - first).div_ceil(PAGE)).then_some(range)
+    }
+
     fn frame_at(&self, address: usize) -> Option<&Frame> {
         let page = address & !(PAGE - 1);
         let index = self
@@ -399,13 +406,9 @@ impl UserMemory {
         if size == 0 {
             return Ok(0);
         }
-        let end = start + size;
-        let first = start & !(PAGE - 1);
-        let range = self.frame_range(first, end);
-        // Each resident page has one entry. A gap requires a transactional fault-in.
-        if range.len() != (end - first).div_ceil(PAGE) {
+        let Some(range) = self.resident_range(start, start + size) else {
             return self.materialize(start, size, true);
-        }
+        };
         let frames = &mut self.frames[range];
         let copies = frames.iter().enumerate().filter(|(_, f)| f.needs_copy());
         let count = copies.clone().count();

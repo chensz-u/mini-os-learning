@@ -252,6 +252,32 @@ fn file_and_fork() {
 }
 
 // A mapped page may be the first source or destination of a syscall.
+// The last heap bytes are implicit zeroes, even next to a cold file page.
+fn mixed_source(source: usize) {
+    assert_eq!(unsafe { madvise(source, PAGE, MADV_DONTNEED) }, 0);
+    let mut ends = [0; 2];
+    assert_eq!(pipe(&mut ends), 0);
+    let before = vmstat();
+    assert_eq!(brk(source - 1), (source - 1) as isize);
+    assert_eq!(syscall(WRITE, [ends[1], source - 3, 6]), EFAULT);
+    assert_eq!(brk(source), source as isize);
+    assert_eq!(syscall(WRITE, [ends[1], source - 3, 6]), 6);
+    let mut bytes = [1; 6];
+    assert_eq!(read(ends[0], &mut bytes), 6);
+    assert_eq!(&bytes, b"\0\0\0abc");
+    let after = vmstat();
+    let heap = after.heap_resident_pages - before.heap_resident_pages;
+    let lazy = after.process_lazy - before.process_lazy;
+    println!(
+        "USER mmap mixed zero=3 file=abc heap={} lazy={}",
+        heap, lazy
+    );
+    assert_eq!((heap, lazy), (0, 1));
+    assert_eq!(brk(before.brk), before.brk as isize);
+    assert_eq!(close(ends[0]), 0);
+    assert_eq!(close(ends[1]), 0);
+}
+
 fn copy_paths() {
     let fd = create("copy");
     assert_eq!(write(fd, b"abcdef"), 6);
@@ -291,6 +317,7 @@ fn copy_paths() {
     assert_eq!(read(ends[0], &mut out), 0);
     assert_eq!(close(ends[0]), 0);
     assert_eq!(close(fd), 0);
+    mixed_source(source);
     assert_eq!(unlink("copy"), 0);
     remove(source, PAGE);
     remove(area, 2 * PAGE);
@@ -408,8 +435,15 @@ fn discard() {
     assert_eq!(mincore(anon, size, &mut presence[..2]), EINVAL);
     assert_eq!(syscall(MINCORE, [anon, size, 0]), EFAULT);
     assert_eq!(vmstat().resident_pages, pages);
-    store(anon, 73);
+    // The result straddles two cold pages in the queried range.
     store(ptr, b'P');
+    let out = anon + PAGE - 1;
+    assert_eq!(syscall(MINCORE, [anon, size, out]), 0);
+    assert_eq!(mincore(anon, size, &mut presence), 0);
+    assert_eq!(presence, [1, 1, 1]);
+    assert_eq!([load(out), load(out + 1), load(out + 2)], [0, 0, 1]);
+    assert_eq!(unsafe { madvise(anon + PAGE, PAGE, MADV_DONTNEED) }, 0);
+    store(anon, 73);
     assert_eq!(mincore(anon, size, &mut presence), 0);
     assert_eq!(presence, [1, 0, 1]);
     let fd = open("reload", OPEN_WRITE_ONLY) as usize;
@@ -447,7 +481,7 @@ fn discard() {
     assert_eq!(stats().unlinked_files, 0);
     assert_eq!(vmstat().resident_pages, pages);
     println!(
-        "USER mmap discard parent={} residency=000/101/000 private=73/P alias=0/1 gap=-12",
+        "USER mmap discard parent={} residency=000/101/000 private=73/P alias=0/1 cross=001/111 gap=-12",
         getpid()
     );
 }

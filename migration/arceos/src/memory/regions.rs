@@ -301,14 +301,12 @@ impl UserMemory {
         dest: usize,
     ) -> Result<(), isize> {
         let end = self.mapped_end(start, length)?;
-        let count = (end - start) / PAGE;
-        // Bounded by the 8 MiB user layout. The output itself can fault in pages,
-        // so snapshot every leaf before starting the transactional copyout.
+        // Capture residency before copyout can fault in the output pages.
         let mut snapshot = [0u8; crate::userspace::USER_END / PAGE];
-        for (out, va) in snapshot.iter_mut().zip((start..end).step_by(PAGE)) {
-            *out = u8::from(self.table.query(va.into()).is_ok());
+        for frame in &self.frames[self.frame_range(start, end)] {
+            snapshot[(frame.address - start) / PAGE] = 1;
         }
-        self.write_user(dest.into(), &snapshot[..count])
+        self.write_user(dest.into(), &snapshot[..(end - start) / PAGE])
             .map_err(memory_error)
     }
 
