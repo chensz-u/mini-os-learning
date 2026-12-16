@@ -100,11 +100,12 @@ struct Frame {
     flags: MappingFlags,
 }
 impl Frame {
+    fn needs_copy(&self) -> bool {
+        !self.page.shared_mapping() && Arc::strong_count(&self.page) > 1
+    }
+
     fn effective_flags(&self) -> MappingFlags {
-        if self.zero
-            || self.page.clean_file()
-            || (!self.page.shared_mapping() && Arc::strong_count(&self.page) > 1)
-        {
+        if self.zero || self.page.clean_file() || self.needs_copy() {
             self.flags - MappingFlags::WRITE
         } else {
             self.flags
@@ -384,34 +385,21 @@ impl UserMemory {
             return self.materialize(start, size, true);
         }
         let affected = |f: &Frame| f.address < end && f.address + 4096 > start;
-        let count = self
+        let copies = self
             .frames
             .iter()
-            .filter(|f| affected(f) && !f.page.shared_mapping() && Arc::strong_count(&f.page) > 1)
-            .count();
+            .enumerate()
+            .filter(|(_, frame)| affected(frame) && frame.needs_copy());
+        let count = copies.clone().count();
         let mut prepared = Vec::new();
-        let mut reused = 0;
         prepared
             .try_reserve_exact(count)
             .map_err(|_| AxError::NoMemory)?;
-        for (index, frame) in self.frames.iter().enumerate().filter(|(_, f)| affected(f)) {
-            if frame.page.shared_mapping() {
-                continue;
-            }
-            if Arc::strong_count(&frame.page) > 1 {
-                let page = DataPage::allocate(Some(&frame.page))?;
-                prepared.push((index, page));
-            } else if !self
-                .table
-                .query(frame.address.into())
-                .expect("owned page")
-                .1
-                .contains(MappingFlags::WRITE)
-            {
-                reused += 1;
-            }
+        for (index, frame) in copies {
+            prepared.push((index, DataPage::allocate(Some(&frame.page))?));
         }
-        // All allocation completed. These existing leaf updates do not allocate.
+
+        // Finish every allocation before changing any leaf. remap sets permissions too.
         for (index, page) in prepared {
             let frame = &mut self.frames[index];
             self.table
@@ -421,12 +409,18 @@ impl UserMemory {
                 .flush();
             frame.page = page;
         }
+        let mut reused = 0;
         for frame in self.frames.iter_mut().filter(|f| affected(f)) {
-            // A unique final alias may be reused, but can no longer supply zeroes.
             frame.zero = false;
             frame.page.written();
+            let va = frame.address.into();
+            let (_, flags, _) = self.table.query(va).expect("owned page");
+            if flags.contains(MappingFlags::WRITE) {
+                continue;
+            }
+            reused += usize::from(!frame.page.shared_mapping());
             self.table
-                .protect(frame.address.into(), frame.flags)
+                .protect(va, frame.flags)
                 .expect("owned page must be mapped")
                 .1
                 .flush();

@@ -80,10 +80,7 @@ impl UserMemory {
             let writable = write && va < end && va + 4096 > start;
             let actual = self.table.query(va.into()).expect("owned user leaf").1;
             let flags = if writable { frame.flags } else { actual };
-            let page = if writable
-                && !frame.page.shared_mapping()
-                && Arc::strong_count(&frame.page) > 1
-            {
+            let page = if writable && frame.needs_copy() {
                 let page = DataPage::allocate(Some(&frame.page))?;
                 copied += 1;
                 page
