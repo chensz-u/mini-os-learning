@@ -62,7 +62,7 @@ impl UserMemory {
                 frame.page.written();
             }
             self.publish_anonymous(&frame);
-            self.frames.push(frame);
+            self.insert_frame(frame);
             self.committed_write(0, 0, 1);
             return Ok(0);
         }
@@ -80,10 +80,7 @@ impl UserMemory {
             let writable = write && va < end && va + 4096 > start;
             let actual = self.table.query(va.into()).expect("owned user leaf").1;
             let flags = if writable { frame.flags } else { actual };
-            let page = if writable
-                && !frame.page.shared_mapping()
-                && Arc::strong_count(&frame.page) > 1
-            {
+            let page = if writable && frame.needs_copy() {
                 let page = DataPage::allocate(Some(&frame.page))?;
                 copied += 1;
                 page
@@ -119,17 +116,11 @@ impl UserMemory {
                 axtask::replace_current_page_table(next.page_table_root());
             }
         }
-        // A failed candidate must never mark an existing shared page dirty.
-        if write {
-            for frame in &next.frames {
-                if (first..end).contains(&frame.address) {
-                    frame.page.written();
-                }
+        // Only a complete candidate may dirty or publish shared pages.
+        for frame in &next.frames[next.frame_range(first, end)] {
+            if write {
+                frame.page.written();
             }
-        }
-        // All fallible preparation has finished. Only the appended leaves
-        // can establish new anonymous backing pages.
-        for frame in &next.frames[self.frames.len()..] {
             self.publish_anonymous(frame);
         }
         next.regions = core::mem::take(&mut self.regions);
