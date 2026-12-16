@@ -306,6 +306,7 @@ RESULT T32 complete
         parked = "".join(f"[pipe] parked pid={pid} operation=read\n" for pid in range(1, 7))
         text = """USER pipe cross-page baseline frames=10 heap=4096 data=3 tables=4 leaves=7
 USER pipe cross-page rollback frames=10 heap=4096 data=3 tables=4 leaves=7 attempts=4 fired=1 install=1 undo=1 active=0
+USER pipe wrapped read=-12 fired=1 retry=0123456789abcdef
 USER pipe cross-page retry repeated=no-growth data=3 tables=6 leaves=7 retained-empty-tables=2 shrink=ok
 USER pipe publish-failure injected=1 released=ok retry=ok active=0
 USER pipe startup-gate begin blockers=6
@@ -320,6 +321,7 @@ RESULT T33 complete
         pipe_acceptance.verify("T33", text, {})
         variants = [
             text.replace("attempts=4 fired=1", "attempts=4 fired=0"),
+            text.replace("wrapped read=-12", "wrapped read=16"),
             text.replace("install=1 undo=1", "install=1 undo=0"),
             text.replace("retry=ok", "retry=missing", 1),
             text.replace("rollback frames=10 heap=4096", "rollback frames=11 heap=4096"),

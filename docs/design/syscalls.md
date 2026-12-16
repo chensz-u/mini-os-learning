@@ -78,7 +78,9 @@ READ/WRITE 的上限检查先于其他验证，长度超过 65536 返回 `EINVAL
 
 任务初始 fd 0/1/2 分别引用 ConsoleIn、ConsoleOut、ConsoleErr；后续读写由表项对象类型决定，因此标准 fd 可被 `dup2` 重定向，也可被 `close` 关闭。fork 克隆 fd 表中的引用；exec 成功保留表；close、exit 和用户异常退出释放其拥有的引用。普通 open 始终从 fd 3 分配，这一点与 POSIX 在 0/1/2 空缺时使用最低 fd 的规则不同。
 
-阻塞管道沿用共享内核栈的 syscall-boundary 状态机。READ/WRITE 被挂起时保存用户现场后的操作状态并让调度器运行其他任务；不恢复已离开的 Rust 调用栈。读者复制成功后才消费缓冲数据，写者先从自身地址空间快照将提交的数据；部分写返回正数，用户库 `write_all` 循环补齐。最后写端关闭且缓冲排空才返回 EOF，最后读端关闭后写返回 `EPIPE=-32`，不发送 SIGPIPE。终端暂时无输入仍按旧约定返回 0 并由 Shell yield 轮询，不等同于管道 EOF。
+两个内核共用 [PipeBuffer](../../learning-core/src/pipe.rs)。连续数据直接交给用户内存复制函数，跨环尾时先拼成一段。复制成功后才移动读指针。若用户内存准备失败，重试仍能读到原来的字节。写者先保存待写数据，部分写返回正数，用户库 `write_all` 循环补齐。最后写端关闭且缓冲排空才返回 EOF，最后读端关闭后非零写返回 `EPIPE=-32`，不发送 SIGPIPE。
+
+[教学内核](../../os/src/pipe.rs)在系统调用边界保存待完成的操作，调度器在条件满足时写回结果。[ArceOS](../../migration/arceos/src/pipe.rs)使用读写等待队列，唤醒后继续执行原调用。原教学内核的终端 `READ` 在暂时无输入时也会返回 0，Shell 让出 CPU 后重试，这个 0 不能当作管道 EOF。
 
 成功 `EXECV` 的 trap 返回路径必须保留新上下文中的 argc；若像普通 syscall 一样把 exec 的 0 写回 a0，程序入口会错误看到 `argc=0`。T32 参数回归和 T34 Shell argv 验收覆盖这一寄存器约定。T30—T34 的运行契约与资源证据见 [本轮记录](../iterations/2026-10-04-pipe-and-shell.md)；构建控制接口仅在相应测试场景启用。
 

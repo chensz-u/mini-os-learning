@@ -228,6 +228,8 @@ fn buffered_eof(round: usize) {
 fn closed_reader_epipe(round: usize) {
     let mut ends = [0usize; 2];
     assert_eq!(pipe(&mut ends), 0);
+    assert_eq!(syscall(WRITE, [ends[0], usize::MAX, 0]), EBADF);
+    assert_eq!(syscall(WRITE, [ends[1], usize::MAX, 1]), EFAULT);
     let child = fork();
     assert!(child >= 0);
     if child == 0 {
@@ -237,6 +239,7 @@ fn closed_reader_epipe(round: usize) {
     }
     assert_eq!(close(ends[0]), 0);
     reap(child as usize, 0);
+    assert_eq!(syscall(WRITE, [ends[1], usize::MAX, 0]), 0);
     assert_eq!(write(ends[1], b"x"), EPIPE);
     assert_eq!(close(ends[1]), 0);
     assert_eq!(active_pipes(), 0);

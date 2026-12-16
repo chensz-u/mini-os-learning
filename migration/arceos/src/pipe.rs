@@ -3,9 +3,9 @@ use crate::process;
 use axhal::paging::MappingFlags;
 use core::sync::atomic::{AtomicUsize, Ordering};
 use kspin::SpinNoIrq;
+use learning_core::pipe::{CAPACITY, PipeBuffer};
 use std::sync::Arc;
 
-const CAPACITY: usize = 1024;
 const PIPE_LIMIT: usize = 6;
 static ACTIVE: AtomicUsize = AtomicUsize::new(0);
 
@@ -14,16 +14,20 @@ pub fn active() -> isize {
     ACTIVE.load(Ordering::Relaxed) as isize
 }
 
-struct Ring {
-    bytes: [u8; CAPACITY],
-    head: usize,
-    len: usize,
+struct State {
+    buffer: PipeBuffer,
     reader: bool,
     writer: bool,
 }
 
+impl State {
+    fn can_read(&self) -> bool {
+        !self.buffer.is_empty() || !self.writer
+    }
+}
+
 struct Pipe {
-    ring: SpinNoIrq<Ring>,
+    state: SpinNoIrq<State>,
     readable: axtask::WaitQueue,
     writable: axtask::WaitQueue,
 }
@@ -42,10 +46,10 @@ pub struct Endpoint {
 impl Drop for Endpoint {
     fn drop(&mut self) {
         if self.read {
-            self.pipe.ring.lock().reader = false;
+            self.pipe.state.lock().reader = false;
             self.pipe.writable.notify_all(false);
         } else {
-            self.pipe.ring.lock().writer = false;
+            self.pipe.state.lock().writer = false;
             self.pipe.readable.notify_all(false);
         }
     }
@@ -59,10 +63,8 @@ pub fn pair() -> Result<(Arc<Endpoint>, Arc<Endpoint>), isize> {
         .map_err(|_| mini_abi::ENFILE)?;
     // If Arc allocation fails it drops the supplied Pipe, returning its quota.
     let pipe = Arc::try_new(Pipe {
-        ring: SpinNoIrq::new(Ring {
-            bytes: [0; CAPACITY],
-            head: 0,
-            len: 0,
+        state: SpinNoIrq::new(State {
+            buffer: PipeBuffer::new(),
             reader: true,
             writer: true,
         }),
@@ -90,25 +92,18 @@ impl Endpoint {
                 if !space.can_access(address, size, MappingFlags::USER | MappingFlags::WRITE) {
                     return Err(mini_abi::EFAULT);
                 }
-                let mut ring = pipe.ring.lock();
-                if size == 0 || ring.len == 0 {
-                    return Ok(if size == 0 || !ring.writer {
-                        Some(0)
-                    } else {
-                        None
-                    });
+                let mut state = pipe.state.lock();
+                if size != 0 && !state.can_read() {
+                    return Ok(None);
                 }
-                let count = size.min(ring.len);
-                let first = count.min(CAPACITY - ring.head);
-                let mut bytes = [0; CAPACITY];
-                bytes[..first].copy_from_slice(&ring.bytes[ring.head..ring.head + first]);
-                bytes[first..count].copy_from_slice(&ring.bytes[..count - first]);
-                space
-                    .write_user(address.into(), &bytes[..count])
-                    .map_err(process::memory_error)?;
-                ring.head = (ring.head + count) % CAPACITY;
-                ring.len -= count;
-                Ok(Some(count))
+                state
+                    .buffer
+                    .read_with(size, |bytes| {
+                        space
+                            .write_user(address.into(), bytes)
+                            .map_err(process::memory_error)
+                    })
+                    .map(Some)
             });
             match result {
                 Err(errno) => return errno,
@@ -118,10 +113,7 @@ impl Endpoint {
                     }
                     return count as isize;
                 }
-                Ok(None) => process::wait_io(pid, &pipe.readable, || {
-                    let ring = pipe.ring.lock();
-                    ring.len > 0 || !ring.writer
-                }),
+                Ok(None) => process::wait_io(pid, &pipe.readable, || pipe.state.lock().can_read()),
             }
         }
     }
@@ -129,6 +121,9 @@ impl Endpoint {
     pub fn write(&self, pid: usize, address: usize, size: usize) -> isize {
         if self.read {
             return mini_abi::EBADF;
+        }
+        if size == 0 {
+            return 0;
         }
         let count = size.min(CAPACITY);
         let mut bytes = [0; CAPACITY];
@@ -142,30 +137,22 @@ impl Endpoint {
         }) {
             return errno;
         }
-        if count == 0 {
-            return 0;
-        }
         let pipe = &self.pipe;
         loop {
-            let mut ring = pipe.ring.lock();
-            if !ring.reader {
-                return mini_abi::EPIPE;
-            }
-            let written = count.min(CAPACITY - ring.len);
+            let written = {
+                let mut state = pipe.state.lock();
+                if !state.reader {
+                    return mini_abi::EPIPE;
+                }
+                state.buffer.write(&bytes[..count])
+            };
             if written > 0 {
-                let tail = (ring.head + ring.len) % CAPACITY;
-                let first = written.min(CAPACITY - tail);
-                ring.bytes[tail..tail + first].copy_from_slice(&bytes[..first]);
-                ring.bytes[..written - first].copy_from_slice(&bytes[first..written]);
-                ring.len += written;
-                drop(ring);
                 pipe.readable.notify_all(false);
                 return written as isize;
             }
-            drop(ring);
             process::wait_io(pid, &pipe.writable, || {
-                let ring = pipe.ring.lock();
-                ring.len < CAPACITY || !ring.reader
+                let state = pipe.state.lock();
+                !state.buffer.is_full() || !state.reader
             });
         }
     }

@@ -5,7 +5,7 @@ use crate::{
     task::{State, Task, CURRENT, MAX_TASKS, TASKS},
 };
 
-pub const PIPE_CAPACITY: usize = 1024;
+use learning_core::pipe::{PipeBuffer, CAPACITY as PIPE_CAPACITY};
 const PIPE_COUNT: usize = 6;
 pub const BLOCKED: isize = isize::MIN;
 
@@ -69,9 +69,7 @@ pub enum PendingIo {
 struct PipeSlot {
     used: bool,
     generation: u32,
-    bytes: [u8; PIPE_CAPACITY],
-    head: usize,
-    length: usize,
+    buffer: PipeBuffer,
     readers: usize,
     writers: usize,
 }
@@ -81,9 +79,7 @@ impl PipeSlot {
         Self {
             used: false,
             generation: 0,
-            bytes: [0; PIPE_CAPACITY],
-            head: 0,
-            length: 0,
+            buffer: PipeBuffer::new(),
             readers: 0,
             writers: 0,
         }
@@ -228,23 +224,14 @@ pub unsafe fn read_current(fd: usize, address: usize, length: usize) -> isize {
     if length == 0 {
         return 0;
     }
-    let Some((available, _, writers)) = state(key) else {
-        return mini_abi::EBADF;
-    };
-    if available == 0 {
-        if writers == 0 {
-            return 0;
-        }
-        TASKS[CURRENT].pending_io = Some(PendingIo::Read {
-            key,
-            address,
-            length,
-        });
-        TASKS[CURRENT].state = State::Waiting;
-        pipe_park(CURRENT, "read");
-        return BLOCKED;
+    if let Some(result) = complete_read(CURRENT, key, address, length) {
+        return result;
     }
-    complete_read(CURRENT, key, address, length).unwrap_or(mini_abi::EFAULT)
+    park(PendingIo::Read {
+        key,
+        address,
+        length,
+    })
 }
 
 pub unsafe fn write_current(fd: usize, address: usize, length: usize) -> isize {
@@ -266,96 +253,43 @@ pub unsafe fn write_current(fd: usize, address: usize, length: usize) -> isize {
     if let Err(error) = memory.copy_in_into(address, &mut data[..count]) {
         return error;
     }
-    let Some((length, readers, _)) = state(key) else {
-        return mini_abi::EBADF;
-    };
-    if readers == 0 {
-        return mini_abi::EPIPE;
+    if let Some(result) = complete_write(key, &data[..count]) {
+        return result;
     }
-    let available = PIPE_CAPACITY - length;
-    if available == 0 {
-        TASKS[CURRENT].pending_io = Some(PendingIo::Write {
-            key,
-            data,
-            length: count,
-        });
-        TASKS[CURRENT].state = State::Waiting;
-        pipe_park(CURRENT, "write");
-        return BLOCKED;
-    }
-    write_bytes(key, &data[..core::cmp::min(count, available)])
-        .map_or(mini_abi::EBADF, |n| n as isize)
+    park(PendingIo::Write {
+        key,
+        data,
+        length: count,
+    })
 }
 
-fn state(key: PipeKey) -> Option<(usize, usize, usize)> {
-    unsafe {
-        let pipe = slot(key)?;
-        Some((pipe.length, pipe.readers, pipe.writers))
-    }
-}
-
-fn peek(key: PipeKey, out: &mut [u8]) -> Option<usize> {
-    unsafe {
-        let pipe = slot(key)?;
-        let count = core::cmp::min(out.len(), pipe.length);
-        for (index, byte) in out[..count].iter_mut().enumerate() {
-            *byte = pipe.bytes[(pipe.head + index) % PIPE_CAPACITY];
-        }
-        Some(count)
-    }
-}
-
-fn consume(key: PipeKey, count: usize) -> bool {
-    unsafe {
-        let Some(pipe) = slot(key) else { return false };
-        if count > pipe.length {
-            return false;
-        }
-        pipe.head = (pipe.head + count) % PIPE_CAPACITY;
-        pipe.length -= count;
-        true
-    }
-}
-
-fn write_bytes(key: PipeKey, bytes: &[u8]) -> Option<usize> {
-    unsafe {
-        let pipe = slot(key)?;
-        let count = core::cmp::min(bytes.len(), PIPE_CAPACITY - pipe.length);
-        for (index, byte) in bytes[..count].iter().enumerate() {
-            pipe.bytes[(pipe.head + pipe.length + index) % PIPE_CAPACITY] = *byte;
-        }
-        pipe.length += count;
-        Some(count)
-    }
-}
-
-fn complete_read(task: usize, key: PipeKey, address: usize, length: usize) -> Option<isize> {
-    let (available, _, writers) = state(key)?;
-    if available == 0 {
-        return (writers == 0).then_some(0);
-    }
-    let mut bytes = [0u8; PIPE_CAPACITY];
-    let count = peek(key, &mut bytes[..core::cmp::min(length, PIPE_CAPACITY)])?;
-    let memory = unsafe { TASKS[task].memory.as_mut()? };
-    if let Err(error) = memory.copy_out(address, &bytes[..count]) {
-        return Some(error);
-    }
-    if !consume(key, count) {
+// Both the syscall and the scheduler use None only for "still blocked".
+unsafe fn complete_read(task: usize, key: PipeKey, address: usize, length: usize) -> Option<isize> {
+    let Some(pipe) = slot(key) else {
         return Some(mini_abi::EBADF);
-    }
-    Some(count as isize)
-}
-
-unsafe fn complete_write(key: PipeKey, data: &[u8], length: usize) -> Option<isize> {
-    let (queued, readers, _) = state(key)?;
-    if readers == 0 {
-        return Some(mini_abi::EPIPE);
-    }
-    let available = PIPE_CAPACITY - queued;
-    if available == 0 {
+    };
+    if pipe.buffer.is_empty() && pipe.writers != 0 {
         return None;
     }
-    Some(write_bytes(key, &data[..core::cmp::min(length, available)])? as isize)
+    let result = pipe.buffer.read_with(length, |bytes| {
+        TASKS[task]
+            .memory
+            .as_mut()
+            .ok_or(mini_abi::EFAULT)?
+            .copy_out(address, bytes)
+    });
+    Some(result.map_or_else(|errno| errno, |n| n as isize))
+}
+
+unsafe fn complete_write(key: PipeKey, data: &[u8]) -> Option<isize> {
+    let Some(pipe) = slot(key) else {
+        return Some(mini_abi::EBADF);
+    };
+    if pipe.readers == 0 {
+        return Some(mini_abi::EPIPE);
+    }
+    let written = pipe.buffer.write(data);
+    (written != 0).then_some(written as isize)
 }
 
 pub unsafe fn complete_waiters() {
@@ -372,7 +306,7 @@ pub unsafe fn complete_waiters() {
                 address,
                 length,
             } => complete_read(index, key, address, length),
-            PendingIo::Write { key, data, length } => complete_write(key, &data, length),
+            PendingIo::Write { key, data, length } => complete_write(key, &data[..length]),
         };
         let Some(result) = result else { continue };
         TASKS[index].pending_io = None;
@@ -382,16 +316,21 @@ pub unsafe fn complete_waiters() {
     }
 }
 
-fn pipe_park(task: usize, operation: &str) {
+unsafe fn park(io: PendingIo) -> isize {
+    TASKS[CURRENT].pending_io = Some(io);
+    TASKS[CURRENT].state = State::Waiting;
     if matches!(crate::CASE, "T31" | "T32" | "T33" | "T35") {
-        unsafe {
-            crate::println!(
-                "[pipe] parked pid={} operation={}",
-                TASKS[task].pid,
-                operation
-            )
-        }
+        let operation = match io {
+            PendingIo::Read { .. } => "read",
+            PendingIo::Write { .. } => "write",
+        };
+        crate::println!(
+            "[pipe] parked pid={} operation={}",
+            TASKS[CURRENT].pid,
+            operation
+        );
     }
+    BLOCKED
 }
 
 fn pipe_resume(task: usize, result: isize) {

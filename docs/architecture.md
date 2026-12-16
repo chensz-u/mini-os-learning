@@ -10,7 +10,8 @@
 | --- | --- | --- |
 | 用户态 | [用户库、Shell 和程序](../user/src/)、[系统调用常量和结构](../abi/src/lib.rs) | 内置程序目录、磁盘装载和启动参数 |
 | 进程 | [ELF、命令与纯逻辑](../learning-core/src/) | 进程表、调度、地址空间、用户内存访问 |
-| 文件 | [mini-vfs](../vfs/src/lib.rs) 管路径、打开文件、共享偏移、配额与删除 | 每进程 fd 表、管道、控制台、用户缓冲区 |
+| 文件 | [mini-vfs](../vfs/src/lib.rs) 管路径、打开文件、共享偏移、配额与删除 | 每进程 fd 表、控制台、用户缓冲区 |
+| 管道 | [1 KiB 环形缓冲区](../learning-core/src/pipe.rs) 管回绕、短写和读成功后的消费 | [教学内核](../os/src/pipe.rs) 保存待完成操作，[ArceOS](../migration/arceos/src/pipe.rs) 使用等待队列。两边各自管理端点 |
 | 持久化 | [easy-fs](../easy-fs/src/) 管目录项、inode、位图、块缓存 | 启动时选择设备、日志层、只读策略和关机错误处理 |
 | 宿主 | [fs-pack](../tools/fs-pack/src/) 打包、检查和更新镜像 | [教学内核 runner](../scripts/test.py) 和 [ArceOS 分组检查](../migration/arceos/verify.sh) 分别验收 |
 

@@ -21,7 +21,7 @@ def serial():
         "MINIOS ARCEOS process exit pid=11 status=41",
         "MINIOS ARCEOS process waited parent=8 child=11 status=41",
         "USER mmap parent child=11 private=P lazy=t new=n reaped=41 pins=0",
-        "USER mmap copy eof=-5 published=0 same-fd=abc cursor=d pipe=abcdef",
+        "USER mmap copy eof=-5 published=0 same-fd=abc cursor=d wrapped=-5 kept=0 pipe=abcdef",
     ]
     for pid, case, addr, operation, status in (
         (12, 'cold-ro', '0x30000', 'write', -11),
@@ -105,7 +105,8 @@ class MappingTests(unittest.TestCase):
             verify_mmap('\n'.join(rows))
 
     def test_permission_and_console_boundaries(self):
-        for old, new in [('middle=22', 'middle=98'), ('gap=-12', 'gap=0'),
+        for old, new in [('wrapped=-5', 'wrapped=3'), ('kept=0', 'kept=97'),
+                         ('middle=22', 'middle=98'), ('gap=-12', 'gap=0'),
                          ('residency=000/101/000', 'residency=000/101/001'),
                          ('sector=7641', 'sector=7642'), ('retry=7f454c46', 'retry=00000000'),
                          ('USER mmap console', '#' * 256 + '\nUSER mmap console')]:
