@@ -14,7 +14,8 @@ pub fn check(baseline: (usize, usize)) {
         space.write_user(base.into(), &[7]).unwrap();
         let root = space.page_table_root();
         let used = userspace::resources();
-        for index in 1..64 {
+        // Fault out of order, then split two adjacent pages in the original space.
+        for index in (1..64).rev() {
             space
                 .write_user((base + index * 4096).into(), &[index as u8])
                 .unwrap();
@@ -24,6 +25,17 @@ pub fn check(baseline: (usize, usize)) {
                 "neighbor fault rebuilt a resident branch"
             );
         }
+        let child = space.try_clone().unwrap();
+        space.commit_cow();
+        let edge = base + 32 * 4096 - 1;
+        space.write_user(edge.into(), b"ab").unwrap();
+        assert_eq!(space.vm_info().process_cow_copies, 2);
+        let mut pair = [0; 2];
+        child.read(edge.into(), &mut pair).unwrap();
+        assert_eq!(pair, [0, 32]);
+        space.read(edge.into(), &mut pair).unwrap();
+        assert_eq!(pair, *b"ab");
+        drop(child);
         assert_eq!(userspace::resources().0 - used.0, 63);
         let info = space.vm_info();
         let delta = userspace::resources().0 - start_pages;

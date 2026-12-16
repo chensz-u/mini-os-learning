@@ -126,7 +126,7 @@ pub struct UserMemory {
     owned_tables: stats::OwnedTables,
     cow_copies: usize,
     lazy_allocations: usize,
-    frames: Vec<Frame>,
+    frames: Vec<Frame>, // Sorted by virtual page address, including demand faults.
     regions: Vec<regions::Region>,
     // One bit for each private 2 MiB Sv39 branch below USER_END.
     leaf_tables: u8,
@@ -208,8 +208,32 @@ impl UserMemory {
         }
         result.map_err(|_| AxError::NoMemory)?.ignore();
         self.leaf_tables |= branch;
-        self.frames.push(frame);
+        self.insert_frame(frame);
         Ok(())
+    }
+
+    fn insert_frame(&mut self, frame: Frame) {
+        // Fork and sequential faults already arrive in address order.
+        if self.frames.last().is_none_or(|f| f.address < frame.address) {
+            self.frames.push(frame);
+        } else {
+            let index = self.frames.partition_point(|f| f.address < frame.address);
+            self.frames.insert(index, frame);
+        }
+    }
+
+    fn frame_range(&self, start: usize, end: usize) -> core::ops::Range<usize> {
+        let lower = |va| self.frames.partition_point(|f| f.address < va);
+        lower(start)..lower(end)
+    }
+
+    fn frame_at(&self, address: usize) -> Option<&Frame> {
+        let page = address & !(PAGE - 1);
+        let index = self
+            .frames
+            .binary_search_by_key(&page, |f| f.address)
+            .ok()?;
+        Some(&self.frames[index])
     }
 
     pub fn can_access(&self, start: usize, size: usize, flags: MappingFlags) -> bool {
@@ -231,9 +255,8 @@ impl UserMemory {
                         .is_some_and(|rights| rights.contains(flags))
                 }
             } else {
-                self.frames
-                    .iter()
-                    .any(|frame| frame.address == address && frame.flags.contains(flags))
+                self.frame_at(address)
+                    .is_some_and(|frame| frame.flags.contains(flags))
             }
         })
     }
@@ -279,15 +302,14 @@ impl UserMemory {
             .as_usize()
             .checked_add(bytes.len())
             .ok_or(AxError::BadAddress)?;
-        for frame in &self.frames {
-            if frame.address < end && frame.address + 4096 > start.as_usize() {
-                assert!(!frame.zero, "initializing a zero alias");
-                assert_eq!(
-                    Arc::strong_count(&frame.page),
-                    1,
-                    "initializing shared data"
-                );
-            }
+        let first = start.as_usize() & !(PAGE - 1);
+        for frame in &self.frames[self.frame_range(first, end)] {
+            assert!(!frame.zero, "initializing a zero alias");
+            assert_eq!(
+                Arc::strong_count(&frame.page),
+                1,
+                "initializing shared data"
+            );
         }
         self.copy(start, bytes.as_ptr() as *mut u8, bytes.len(), true)
     }
@@ -378,18 +400,14 @@ impl UserMemory {
             return Ok(0);
         }
         let end = start + size;
-        if (start & !4095..end)
-            .step_by(4096)
-            .any(|address| self.is_lazy(address))
-        {
+        let first = start & !(PAGE - 1);
+        let range = self.frame_range(first, end);
+        // Each resident page has one entry. A gap requires a transactional fault-in.
+        if range.len() != (end - first).div_ceil(PAGE) {
             return self.materialize(start, size, true);
         }
-        let affected = |f: &Frame| f.address < end && f.address + 4096 > start;
-        let copies = self
-            .frames
-            .iter()
-            .enumerate()
-            .filter(|(_, frame)| affected(frame) && frame.needs_copy());
+        let frames = &mut self.frames[range];
+        let copies = frames.iter().enumerate().filter(|(_, f)| f.needs_copy());
         let count = copies.clone().count();
         let mut prepared = Vec::new();
         prepared
@@ -401,7 +419,7 @@ impl UserMemory {
 
         // Finish every allocation before changing any leaf. remap sets permissions too.
         for (index, page) in prepared {
-            let frame = &mut self.frames[index];
+            let frame = &mut frames[index];
             self.table
                 .remap(frame.address.into(), page.physical, frame.flags)
                 .expect("owned page must be mapped")
@@ -410,7 +428,7 @@ impl UserMemory {
             frame.page = page;
         }
         let mut reused = 0;
-        for frame in self.frames.iter_mut().filter(|f| affected(f)) {
+        for frame in frames {
             frame.zero = false;
             frame.page.written();
             let va = frame.address.into();
@@ -463,14 +481,7 @@ impl UserMemory {
     }
 
     pub fn references(&self, address: usize) -> usize {
-        Arc::strong_count(
-            &self
-                .frames
-                .iter()
-                .find(|f| f.address == address & !4095)
-                .unwrap()
-                .page,
-        )
+        Arc::strong_count(&self.frame_at(address).expect("resident page").page)
     }
 
     #[cfg(feature = "allocation-audit")]

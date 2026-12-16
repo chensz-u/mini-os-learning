@@ -369,16 +369,14 @@ impl UserMemory {
                 false
             }
         });
-        for frame in &mut self.frames {
-            if (start..end).contains(&frame.address) {
-                frame.flags = flags;
-                let hardware = frame.effective_flags();
-                self.table
-                    .protect(frame.address.into(), hardware)
-                    .expect("resident mapped page")
-                    .1
-                    .flush();
-            }
+        let range = self.frame_range(start, end);
+        for frame in &mut self.frames[range] {
+            frame.flags = flags;
+            self.table
+                .protect(frame.address.into(), frame.effective_flags())
+                .expect("resident mapped page")
+                .1
+                .flush();
         }
         Ok(())
     }
@@ -420,17 +418,14 @@ impl UserMemory {
     }
 
     pub(super) fn remove_leaves(&mut self, start: usize, end: usize) {
-        self.frames.retain(|frame| {
-            if !(start..end).contains(&frame.address) {
-                return true;
-            }
+        let range = self.frame_range(start, end);
+        for frame in self.frames.drain(range) {
             self.table
                 .unmap(frame.address.into())
                 .expect("owned user leaf")
                 .2
                 .flush();
-            false
-        });
+        }
     }
 
     pub(super) fn publish_anonymous(&self, frame: &Frame) {
