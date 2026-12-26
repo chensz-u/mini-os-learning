@@ -1,8 +1,24 @@
-# MiniOS 源码导航
+# MiniOS 架构与源码导航
+
+[项目首页](../README.md) · [文档总览](README.md) · [中文教程索引](index.md) · [实验总表](../labs/README.md) · [验证记录](verification.md)
 
 从一次 `sum 19 23 > note` 开始读。Shell 先为 `note` 打开输出，再安排子进程。子进程把输出接到 fd 1，换成 `sum` 的代码，最后把 7 字节 `sum=42` 和换行写进文件。重启后 `cat note` 能读到什么，由磁盘类型和最后一次成功提交决定。
 
-## 🧩 两套内核怎样共享代码
+## 两套内核怎样共享代码
+
+```mermaid
+flowchart TB
+    accTitle: MiniOS 两种内核与共享文件系统
+    accDescr: 同一套用户程序通过 MiniOS ABI 进入所选内核。两个内核共用文件接口和 easy-fs，ArceOS 可以选择日志盘。
+    user_app["用户程序与 Shell · user"] --> abi_layer["系统调用约定 · abi"]
+    abi_layer --> runtime["ArceOS 版 · migration/arceos"]
+    abi_layer --> course["原教学内核 · os"]
+    runtime --> files["共享路径和打开文件 · mini-vfs"]
+    course --> files
+    files --> fs["目录、inode、位图 · easy-fs"]
+    fs --> plain["普通盘 · 两个内核"]
+    fs --> redo["日志盘 · ArceOS"]
+```
 
 一次构建选择一个内核。两个内核各自管理正在运行的进程、地址空间和设备，共用代码通过 Cargo 依赖接入。原内核用根目录的 [workspace](../Cargo.toml)，ArceOS 版用[独立清单与锁文件](../migration/arceos/Cargo.toml)。这样可分别固定编译器和底座版本。
 
@@ -17,7 +33,7 @@
 
 `mini-vfs` 是一个 `no_std` 库。它只看得到文件和设备接口，无须把另一个内核的源码按路径编译进来。每个内核实例仍只挂载一个根卷。原内核的 [fs.rs](../os/src/fs.rs) 保留原有启动与关机策略，ArceOS 版的 [disk.rs](../migration/arceos/src/disk.rs) 把设备错误返回给挂载和关机流程。
 
-## 🔎 跟踪一次重定向
+## 跟踪一次重定向
 
 1. [用户 Shell](../user/src/bin/shell.rs) 解析命令。[用户库](../user/src/lib.rs) 准备输出、建立管道和启动门，子进程用 `dup2` 更换标准描述符，再调用 `execv`。父进程收取各阶段的退出状态。
 2. 在 ArceOS 上，[进程表](../migration/arceos/src/process.rs) 管 PID、父子关系和等待状态，[fd 表](../migration/arceos/src/process/fd.rs) 将读写分给控制台、管道或普通文件。`fork` 继承同一个打开对象，新 `open` 拿到独立偏移。成功 `exec` 保留 fd。
@@ -25,7 +41,7 @@
 4. [Inode](../easy-fs/src/vfs.rs) 在文件系统锁内修改数据和元数据。[块缓存](../easy-fs/src/block_cache.rs) 负责暂存脏块。普通盘直接写设备。日志盘先把被逐出的脏块放进当前事务，操作结束后统一[提交](../easy-fs/src/journal.rs)。
 5. [VirtIO 适配器](../migration/arceos/src/disk.rs) 把扇区请求交给 ArceOS。应用拿到的写错误不能用一次重新执行命令来解释。日志提交标记已经落盘时，重启可能完成先前的写入。先读回并确认结果。
 
-## 🧠 追踪进程与内存
+## 追踪进程与内存
 
 | 观察点 | ArceOS 版 | 原教学内核 |
 | --- | --- | --- |
@@ -40,7 +56,7 @@
 
 在 ArceOS 上，用户任务退出要结束当前任务，不能调用会关闭整机的 `axstd::process::exit`。改动进程退出路径时，还要检查阻塞中的父进程、未关闭的管道端和已经删除名称的文件。
 
-## 🧪 改动后的检查入口
+## 改动后的检查入口
 
 - 用户进程、COW、懒分配和失败回滚用 [check.py](../migration/arceos/check.py)。默认 COW，`--allocation-audit --eager-fork` 用来对照完整复制。
 - [私有映射](design/mmap.md)用 `python3 migration/arceos/io_audit.py --case mmap`。共享写回用 `python3 migration/arceos/shared_audit.py`。两者都能加 `--eager-fork` 对照完整复制。用 `python3 migration/arceos/shared_audit.py --sync` 观察父进程如何通过[普通文件描述符](../migration/arceos/src/process/filesystem.rs)同步子进程改过的页，并检查写回失败后的重试和退出清理。

@@ -1,29 +1,91 @@
 # MiniOS
 
-在 RISC-V 上运行自己的用户态 Shell，从一条命令追到进程、页表和磁盘。MiniOS 用 Rust 编写，目标平台是单核 QEMU `virt`。同一套用户程序可以在两个内核上运行。
+```text
+ __  __ _       _  ___  ____
+|  \/  (_)_ __ (_)/ _ \/ ___|
+| |\/| | | '_ \| | | | \___ \
+| |  | | | | | | | |_| |___) |
+|_|  |_|_|_| |_|_|\___/|____/
+```
 
-- **想看现在的系统**，从 [ArceOS 版](migration/arceos/README.md) 开始。ArceOS 提供启动、页表、调度和驱动。MiniOS 在上面实现用户进程、系统调用、COW、按需堆、私有和共享映射、管道和文件系统接入。
-- **想从零读懂内核**，从[中文教程](docs/index.md)开始。课程有 22 章、22 项实验。前 19 项围绕原教学内核和共享组件。进入 ArceOS 后，可以用[真实重启记录](labs/L20/README.md)练习日志恢复，亲手实现[共享内存通信](labs/L21/README.md)和[限时等待子进程](labs/L22/README.md)。
+**MiniOS** 是一个面向 64 位 RISC-V（单核 QEMU `virt`）的 Rust 教学型操作系统与双内核实验平台，配套 22 章中文教材与 22 项递进实验。
 
-[架构与源码导航](docs/architecture.md) · [原内核命令手册](docs/teaching-kernel.md) · [磁盘恢复原理](docs/design/storage-journal.md) · [映射接口](docs/design/mmap.md) · [文件同步与错误恢复](docs/iterations/2026-12-12-writeback.md) · [共享写回验证](docs/iterations/2026-12-12-shared-mappings.md) · [私有映射验证](docs/iterations/2026-12-12-private-mappings.md) · [日志盘验证记录](docs/iterations/2026-12-12-storage-journal.md)
+仓库在同一套用户态 ABI、用户程序和共享文件系统之上维护两套可独立运行的内核：**原教学内核**（`os/`，从裸机启动、页表与进程逐步构建）与 **ArceOS 迁移版**（`migration/arceos/`，基于固定版本 ArceOS v0.2.0 底座，实现 COW、按需堆、私有/共享内存映射、匿名共享通信、限时等待与 2 MiB 日志盘断电恢复）。
 
-## 🚀 启动 ArceOS 版
+## 阶段与实验内容
 
-在 Linux 或 WSL2 的 Linux 终端进入当前分支的仓库根目录。需要 Git、rustup、make、Python 3、`qemu-system-riscv64` 和 RISC-V GNU binutils。首次运行需联网下载固定版本的工具与 OpenSBI。
+| 阶段 | 核心机制 | 教材与设计文档 | 对应实验 | 验收入口 |
+| --- | --- | --- | --- | --- |
+| 阶段 1 · 启动与异常（M1） | 裸机入口、链接脚本、SBI 控制台、受控 panic | [00–07 章](docs/index.md) · [M1 演示](docs/demos/m1-boot.md) | [L01](labs/L01/README.md)–[L04](labs/L04/README.md) | `make host-test`、`make test CASE=T01` |
+| 阶段 2 · 用户态与调度（M2） | U 态切换、系统调用 ABI、批处理故障隔离、协作与时钟抢占 | [08–13 章](docs/index.md) · [系统调用表](docs/design/syscalls.md) | [L05](labs/L05/README.md)–[L08](labs/L08/README.md) | `make test CASE=T03`–`T07` |
+| 阶段 3 · 内存、进程与文件（M3） | Sv39 分页与跨页校验、fork/exec/wait、VirtIO 块盘、easy-fs、Shell | [内存](docs/design/memory.md) · [进程](docs/design/processes.md) · [文件](docs/design/files.md) | [L09](labs/L09/README.md)–[L15](labs/L15/README.md) | `make run`、`make test` |
+| 阶段 4 · 健壮性与并发（v0.4–v0.5） | 引号解析、阻塞等待、多级目录、unlink/statfs、COW/按需堆、管道重定向、离线校验 | [COW 与堆](docs/design/cow-lazy-heap.md) · [管道与 Shell](docs/design/pipe-and-shell.md) · [离线校验](docs/design/offline-image-check.md) | [L16](labs/L16/README.md)–[L19](labs/L19/README.md) | `make test`、`make upgrade-test` |
+| 阶段 5 · ArceOS 双内核与高级机制 | ArceOS v0.2.0 底座、私有/共享 mmap 写回、匿名共享字通信、限时等待、日志盘恢复 | [ArceOS 入口](migration/arceos/README.md) · [映射接口](docs/design/mmap.md) · [日志恢复](docs/design/storage-journal.md) | [L20](labs/L20/README.md)–[L22](labs/L22/README.md) | `make arceos-test`、`make arceos-recovery` |
 
-```sh
+[架构与源码导航](docs/architecture.md) · [文档总览](docs/README.md) · [中文教程索引](docs/index.md) · [实验总表](labs/README.md) · [原内核命令手册](docs/teaching-kernel.md) · [验证记录](docs/verification.md)
+
+## 代码树
+
+同一套用户程序和共享存储 crate 通过 Cargo 依赖同时接入两个内核。完整调用路径见[源码导航](docs/architecture.md)。
+
+```text
+mini-os-learning/
+├── os/                          # 原教学内核（Rust 1.85.0）
+│   └── src/
+│       ├── entry.S, main.rs     # 裸机入口与初始化
+│       ├── trap.S, trap.rs      # 异常、中断与上下文切换
+│       ├── mm/, mm.rs           # Sv39 页表、页帧分配、COW 与按需堆
+│       ├── task.rs, syscall.rs  # 进程生命周期、阻塞等待与系统调用分发
+│       └── fd.rs, pipe.rs, fs.rs# 描述符、匿名管道与 VirtIO 块盘接入
+├── migration/
+│   └── arceos/                  # ArceOS v0.2.0 迁移版内核与独立验收套件
+│       ├── src/                 # 进程表、COW/mmap/匿名共享、定时器、日志盘与 Shell
+│       ├── patches/, vendor/    # 固定版本底座补丁与用户异常扩展
+│       └── README.md            # ArceOS 版详细架构、命令与测试说明
+├── abi/                         # 共享系统调用编号、结构体与错误码（mini-abi）
+├── user/                        # 共享用户库、交互 Shell 与内置命令程序（mini-user）
+├── learning-core/               # no_std 纯逻辑库（ELF 解析、引号命令解析、管道环形缓冲区）
+├── vfs/                         # 共享无 std 虚拟文件层（mini-vfs：路径、打开文件、配额与写回）
+├── easy-fs/                     # easy-fs 文件系统、块缓存与 2 MiB 重做日志层
+├── tools/fs-pack/               # 宿主端磁盘镜像打包、离线一致性检查与增量更新工具
+├── labs/                        # L01–L22 递进实验说明、检查脚本与 starter/solution 补丁
+├── docs/                        # 22 章中文教程、子系统设计文档、演示与迭代验证档案
+├── scripts/                     # 构建、运行、QEMU 回归与文档链接校验脚本
+├── tests/                       # 教学内核回归用例定义（cases.json）
+├── bootloader/                  # 原教学内核 OpenSBI 固件及来源记录
+└── third_party/arceos/          # 固定提交的 ArceOS v0.2.0 Git 子模块
+```
+
+## 实验环境
+
+| 项目 | 配置 |
+| --- | --- |
+| 架构与语言 | RISC-V 64、Rust（`no_std` 内核与用户态） |
+| 平台与固件 | 单核 QEMU `virt`、OpenSBI（ArceOS 版固定 v1.3） |
+| 原教学内核工具链 | Rust `1.85.0`（见 [rust-toolchain.toml](rust-toolchain.toml)） |
+| ArceOS 版工具链 | Rust `nightly-2025-05-20`（由 `migration/arceos/setup.sh` 安装到独立缓存） |
+| 宿主依赖 | Linux 或 WSL2、Git、Make、Python 3、`qemu-system-riscv64`、RISC-V GNU binutils |
+
+环境诊断与详细安装步骤见[环境说明](docs/environment.md)和[快速开始](docs/quickstart.md)。
+
+## 构建与运行
+
+### ArceOS 版（推荐体验完整机制）
+
+首次运行需联网初始化子模块并安装隔离缓存内的工具链与 OpenSBI v1.3：
+
+```bash
 git submodule update --init third_party/arceos
 bash migration/arceos/setup.sh
 make arceos
 ```
 
-看到 `mini-os>` 后，逐行输入以下命令。第一条把三个用户进程连到一起，末端的 `wc` 应打印 `bytes=7 lines=1`。
+进入 `mini-os>` 提示符后可依次体验管道、COW、按需堆、私有/共享映射、匿名共享通信与限时等待（输入 `shutdown` 退出）：
 
 ```text
 sum 19 23 | upper | wc
 cowdemo
 heapdemo
-vmstat
 vmstat map
 vmstat share
 vmstat relay
@@ -31,80 +93,54 @@ vmstat wait 40
 shutdown
 ```
 
-在 `vmstat map` 的输出里，`resident=0/1/0/1` 依次表示刚映射、首次读取、丢弃私有页和再次读取时的驻留状态。写入的 255 会在丢弃后恢复为 0。
+### 运行模式与磁盘镜像
 
-`vmstat share` 让子进程修改共享页和私有页。父进程应读到 `shared=42 private=41`。`resident=10/11` 表示父进程起初只装入了第一页，读取第二页后两页都驻留。`vmstat relay` 让两个进程用一页内存交换 32 次请求与回复，最终输出 `phase=64 sum=11440`。[运行原理](docs/design/mmap.md) · [实现与验收](docs/iterations/2026-12-12-anonymous-sharing.md)
-
-`vmstat wait 40` 让子进程等待一个无人通知的共享字。看到 `result=-110 (ETIMEDOUT)` 表示等到了期限。`elapsed_ns` 应至少为 40,000,000，实际时长还取决于时钟中断和调度。[实现与长测](docs/iterations/2026-12-15-word-deadlines.md)
-
-`setup.sh` 使用独立缓存安装 `nightly-2025-05-20`。构建时会对固定的 ArceOS v0.2.0 子模块应用[已记录的补丁](migration/arceos/patches/arceos.patch)。看到子模块有改动时，先查[构建说明](migration/arceos/README.md)，保留自己的修改。
-
-## 💾 选一张盘
-
-| 在仓库根目录运行 | 用途 | 宿主上的镜像 |
+| 命令 | 说明 | 宿主镜像 |
 | --- | --- | --- |
-| `make arceos` | 内置命令、内存、进程和管道 | 无盘 |
-| `make arceos-journal` | 文件、目录、重启读回及中断恢复 | `build/arceos/disks/journal.img`，34 MiB |
-| `make arceos-disk` | 兼容原始 easy-fs 布局 | `build/arceos/disks/shell.img`，32 MiB |
-| `make run` | [原教学内核](docs/environment.md)，使用 Rust 1.85.0 | `build/fs.img`，32 MiB |
+| `make arceos` | ArceOS 无盘模式（内置命令、内存、进程、管道与共享通信） | 无盘 |
+| `make arceos-journal` | ArceOS 日志盘模式（文件、多级目录、重启读回与断电恢复） | `build/arceos/disks/journal.img`（34 MiB） |
+| `make arceos-disk` | ArceOS 普通盘模式（兼容原始 easy-fs 布局） | `build/arceos/disks/shell.img`（32 MiB） |
+| `make run` | 原教学内核交互 Shell（使用 `Rust 1.85.0`） | `build/fs.img`（32 MiB） |
 
-第一次运行 `make arceos-journal` 会新建独立的日志盘。在空白工作目录下试一次写入。
+带盘演示命令、输出解读及镜像升级注意事项见 [ArceOS 迁移说明](migration/arceos/README.md) 与 [日志盘设计手册](docs/design/storage-journal.md)。
 
-```text
-mkdir lesson
-cd lesson
-sum 19 23 > note
-vmstat map note
-cat --map note | wc
-cat note
-writefile --map note 4 84
-sync note
-cat ./note
-shutdown
-```
+## 实验评测
 
-`vmstat map note` 修改私有页后，`wc` 仍报告 `bytes=7 lines=1`，第一次 `cat` 打印 `sum=42`。`writefile --map` 从偏移 4 开始，通过共享页改写两个字节并同步。`sync note` 演示按文件名同步，成功时显示 `[shell] synced note`。前一条命令已经同步过写入的区间。第二次 `cat` 应打印 `sum=84`。再次运行 `make arceos-journal`，输入 `cat /lesson/note`，仍应读到 `sum=84`。用 `df` 查看空闲块和文件配额。已有磁盘保留盘上的应用，编译不会自动替换它们。更新程序或从旧盘导入前，请关机并备份，按[磁盘操作说明](docs/design/storage-journal.md)执行。
+在仓库根目录执行以下入口；宿主测试与文档校验可在无 QEMU 环境下运行，完整系统验证在真实 QEMU RISC-V 中执行：
 
-日志盘在 32 MiB 文件系统前增加 2 MiB 日志区。恢复以单次文件系统修改为单位，一整条 Shell 命令可能包含多次修改。普通 32 MiB 盘仍需正常关机。
+| 评测范围 | 命令 | 覆盖内容 |
+| --- | --- | --- |
+| 宿主与文档门禁 | `make host-test fmt docs` | `mini-abi`、`learning-core`、`easy-fs`、`mini-vfs`、`fs-pack`、L19/L20 校验、代码格式与 22 章/22 实验链接 |
+| 原教学内核回归 | `make test` | T01–T41 与 P01，共 42 个场景、46 次 QEMU 启动（规则见 [cases.json](tests/cases.json)） |
+| 旧镜像升级回归 | `make upgrade-test` | 从历史 `v0.3`/`v0.4.1` 镜像离线升级应用并保留用户数据 |
+| ArceOS 宿主与格式 | `make arceos-host-test` | 迁移验收脚本单测与 ArceOS 双工作区格式检查 |
+| ArceOS 日志恢复 | `make arceos-recovery` | 临时盘上 14 次启动，覆盖提交/重放中断、损坏拒绝、孤儿回收与写错重启 |
+| ArceOS 完整验收 | `make arceos-test` | 13 组检查：COW/eager 分配审计、私有与共享映射写回、匿名共享与定时唤醒、Shell、磁盘与升级 |
 
-## 🧭 从哪里读代码
+## 里程碑与版本
 
-```mermaid
-flowchart TB
-    accTitle: MiniOS 两种内核与共享文件系统
-    accDescr: 同一套用户程序通过 MiniOS ABI 进入所选内核。两个内核共用文件接口和 easy-fs，ArceOS 可以选择日志盘。
-    user_app["用户程序与 Shell · user"] --> abi_layer["系统调用约定 · abi"]
-    abi_layer --> runtime["ArceOS 版 · migration/arceos"]
-    abi_layer --> course["原教学内核 · os"]
-    runtime --> files["共享路径和打开文件 · mini-vfs"]
-    course --> files
-    files --> fs["目录、inode、位图 · easy-fs"]
-    fs --> plain["普通盘 · 两个内核"]
-    fs --> redo["日志盘 · ArceOS"]
-```
-
-| 想弄清的问题 | 阅读入口 |
+| 标签 / 分支 | 用途 |
 | --- | --- |
-| `fork` 后父子为什么能读同一页，写入时又互不影响？ | [COW](migration/arceos/COW.md) · [按需堆](migration/arceos/HEAP.md) |
-| 父进程在哪里等，异常子进程由谁收取？ | [进程管理](migration/arceos/PROCESS.md) · [阻塞等待实验](labs/L18/README.md) |
-| 输入文件名后怎样找到 ELF、切换地址空间？ | [exec](migration/arceos/EXEC.md) · [目录设计](docs/design/directory-path-cwd.md) |
-| 删除一个打开的文件，空间何时归还？ | [共享文件接口](vfs/src/lib.rs) · [离线块归属实验](labs/L19/README.md) |
-| 写了一半就停机，重启后该读哪一份？ | [日志协议](docs/design/storage-journal.md) · [L20 恢复实验](labs/L20/README.md) |
+| `main` | 当前完整双内核主干（原教学内核 v0.5 + ArceOS 迁移版 + 22 章教程 + 22 项实验） |
+| `v0.1.0` / `lesson-00`–`lesson-07` | M1 冻结快照：裸机启动、SBI 控制台与基础工具链 |
+| `v0.2.0` / `lesson-08`–`lesson-13` | M2 冻结快照：用户态、系统调用、批处理隔离与时钟抢占 |
+| `v0.3.0` / `lesson-14`–`lesson-21` | M3 冻结快照：Sv39 分页、进程生命周期、easy-fs 与交互 Shell |
+| `v0.4.0`–`v0.4.1` | 稳健性里程碑：引号解析、资源限额与离线磁盘镜像更新 |
 
-## 🧪 验证
+当前项目定位为单核教学与机制验证平台：进程表上限 8 项，采用 MiniOS 自有系统调用 ABI，不包含完整 POSIX、多核调度或网络协议栈。
 
-| 命令 | 检查范围 |
-| --- | --- |
-| `make arceos-host-test` | 迁移验收器和 Rust 格式 |
-| `make arceos-recovery` | 临时盘上 14 次启动，含提交和重放中断、损坏拒绝、孤儿回收与写入失败后的重启 |
-| `make arceos-test` | 13 组 ArceOS 检查，含 COW 与 eager 两种 fork 下的私有映射、匿名共享与定向唤醒、共享文件映射、跨进程文件同步、Shell、磁盘、升级和 I/O |
-| `make host-test fmt docs` | 共享组件、原内核宿主测试、格式与文档链接 |
-| `make test` | 原教学内核 T01—T41 和 P01，共 42 个场景、46 次启动 |
+## 相关资源
 
-完整升级检查还需要[原内核工具链](docs/environment.md)和包含 v0.4.1 历史的 Git 检出。迁移检查的分组日志和内核保存在 `build/arceos-ci/`，原内核的结果在 `build/results.json` 和 `tests/logs/`。两套结果分别记录。
+- [ArceOS](https://github.com/arceos-org/arceos)
+- [rCore-Tutorial-Guide](https://learningos.cn/rCore-Tutorial-Guide/)
+- [Operating Systems: Three Easy Pieces (OSTEP)](https://pages.cs.wisc.edu/~remzi/OSTEP/)
+- [MIT 6.1810: Operating System Engineering](https://pdos.csail.mit.edu/6.1810/)
+- [RISC-V Privileged Specification](https://github.com/riscv/riscv-isa-manual)
 
-当前面向单核教学和实验，进程表最多 8 项。支持 MiniOS 自有 ABI，未实现完整 POSIX、多核或网络栈。磁盘实验使用项目生成的镜像，日志恢复依赖扇区写入原子性和设备刷新顺序。
+## 致谢与许可
 
-## 📚 来源与许可
+感谢 ArceOS、rCore 与 LearningOS 开源社区提供的技术底座与教学参考。
 
-本项目新增代码和教材采用 [GPL-3.0](LICENSE)。ArceOS、rCore easy-fs、OpenSBI 与其他依赖的版本、补丁和许可见[第三方来源](THIRD_PARTY.md)。历史发行内容见[版本记录](CHANGELOG.md)。
+- 本项目新增源码与中文教材采用 [GNU GPL v3](LICENSE)。
+- ArceOS、easy-fs、OpenSBI 等第三方组件的版本、补丁与许可边界见[第三方来源](THIRD_PARTY.md)。
+- 历史版本变更见[版本记录](CHANGELOG.md)。
