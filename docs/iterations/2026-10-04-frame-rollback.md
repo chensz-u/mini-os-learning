@@ -4,7 +4,7 @@
 
 ## 现场基线与证据
 
-分支 feat/v04，HEAD `dcaa45bae62611e40967f2fd9b78bd622b2ab71d`。开始时10份tracked修改和7份未跟踪源码/记录；222份文件已冻结到`.codex/frame-rollback-20261004/source/`，包含未跟踪源码。baseline.patch摘要`91c4462e20a7e6b0b2f424e3189105014c647c7d9a76539824cebf4ffc9ffd7b`。历史19场景results与整个logs先归档，不能作为本轮结果。
+分支 feat/v04，HEAD `dcaa45bae62611e40967f2fd9b78bd622b2ab71d`。开始时10份tracked修改和7份未跟踪源码/记录；222份文件已冻结到`.local-evidence/frame-rollback-20261004/source/`，包含未跟踪源码。baseline.patch摘要`91c4462e20a7e6b0b2f424e3189105014c647c7d9a76539824cebf4ffc9ffd7b`。历史19场景results与整个logs先归档，不能作为本轮结果。
 
 已读README、session_summary、上一轮整体验收、生命周期、T17/T18和io-error-audit；未发现额外AGENTS.md。设备I/O失败仍会panic，不在本轮范围。专用WSL Ubuntu-C5-20.04/root，独立target `/root/.cache/minios-frame-rollback-20261004-target`，nice19/CPU0/jobs1，不安装工具。
 
@@ -56,7 +56,7 @@ frame_audit仅在CASE=T19编译；1100控制号的10/11登记当前PID及下一�
 
 新增os/src/frame_audit.rs与三个rollback用户程序、共用rollback_probe.rs、T19局部frame_acceptance.py和正式test_frame_rollback.py。mm.rs增加测试专用Frame观察点；syscall.rs在完整syscall边界关闭观察窗口；os/build.rs仅T19启用cfg。main/task仅注册T19、挂载及exec来源，没有改变fork/exec/exit/wait的正常资源/提交算法。build/test/run/Windows/cases/Makefile/README接入新场景，保留T16/T17旧控制、T18职责与原验收规则。
 
-原始命令统一由`.codex/frame-command.py`执行，入口为`wsl -d Ubuntu-C5-20.04 -u root -- env PATH=/root/.cargo/bin:/usr/bin:/bin nice -n 19 taskset -c 0 python3 .codex/frame-command.py <证据名> <命令argv>`。commands.json含精确argv、UTC起止、退出码和实际env；smoke及1遍通过显式env参数，正式默认清除所有缩短轮数变量。对应.log/.exit为原始输出，qemu-*子目录为当次目标日志及results快照。Windows入口仅做参数接入与PowerShell语法检查，无新增共享target或工具。
+原始命令统一由`.local-evidence/frame-command.py`执行，入口为`wsl -d Ubuntu-C5-20.04 -u root -- env PATH=/root/.cargo/bin:/usr/bin:/bin nice -n 19 taskset -c 0 python3 .local-evidence/frame-command.py <证据名> <命令argv>`。commands.json含精确argv、UTC起止、退出码和实际env；smoke及1遍通过显式env参数，正式默认清除所有缩短轮数变量。对应.log/.exit为原始输出，qemu-*子目录为当次目标日志及results快照。Windows入口仅做参数接入与PowerShell语法检查，无新增共享target或工具。
 
 ## 最终冻结实现验收与交付
 

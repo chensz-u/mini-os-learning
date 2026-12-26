@@ -7,3 +7,9 @@ learning-core/Cargo.lock
 *.img
 __pycache__/
 *.pyc
+
+# Local agent artifacts
+/.workbuddy/
+/.claude/
+/.worktrees/
+docs/superpowers/

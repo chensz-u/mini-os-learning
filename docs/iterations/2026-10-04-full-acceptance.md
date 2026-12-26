@@ -6,7 +6,7 @@
 
 分支feat/v04，HEAD `dcaa45bae62611e40967f2fd9b78bd622b2ab71d`。开始时10项tracked修改、4份未跟踪迭代记录及2份未跟踪fd程序，全部保留。已读README、session_summary和最近四份迭代记录；未找到额外AGENTS.md。
 
-证据目录`.codex/acceptance-20261004/`包含221份tracked/非忽略未跟踪文件的完整source快照、逐文件SHA256、Git状态/HEAD/分支和binary diff。源码清单SHA256为`8e12845d843ebfc9cd2a5bf191c4ccfd6e204aeae8a264db272eafc4999339c7`，差异SHA256为`91c4462e20a7e6b0b2f424e3189105014c647c7d9a76539824cebf4ffc9ffd7b`。未跟踪源码也复制进source，不只保存无法涵盖它们的git diff。
+证据目录`.local-evidence/acceptance-20261004/`包含221份tracked/非忽略未跟踪文件的完整source快照、逐文件SHA256、Git状态/HEAD/分支和binary diff。源码清单SHA256为`8e12845d843ebfc9cd2a5bf191c4ccfd6e204aeae8a264db272eafc4999339c7`，差异SHA256为`91c4462e20a7e6b0b2f424e3189105014c647c7d9a76539824cebf4ffc9ffd7b`。未跟踪源码也复制进source，不只保存无法涵盖它们的git diff。
 
 运行前保存historical-results.json、historical-T11-persistence.json及整个historical-logs目录。本轮full-results.json和logs目录另存，后续upgrade不会覆盖它们。验收执行时间为北京时间2026-10-04上午，commands.json精确记录UTC起止时刻；日期来自本轮客户端日期，不改写前轮记录。
 
@@ -14,7 +14,7 @@
 
 专用WSL Ubuntu-C5-20.04/root，rustc1.85.0、QEMU4.2.1；未安装或升级工具。全部命令继承nice19、CPU0、CARGO_BUILD_JOBS=1，独立target `/root/.cache/minios-full-acceptance-20261004-target`。MINI_OS_ROUNDS/MINI_OS_FD_ROUNDS原本均未设置，仍在子进程环境显式清除，正式默认T14千轮、T18八轮；CASE=shell保证make test完整集合而不是单场景。实际环境保存configuration.json。
 
-调用入口为`wsl -d Ubuntu-C5-20.04 -u root -- env PATH=/root/.cargo/bin:/usr/bin:/bin nice -n 19 taskset -c 0 python3 <worktree>/.codex/full-acceptance.py`。脚本保留在忽略目录，逐命令执行、记录原始输出和退出码，遇非零停止而非吞错。
+调用入口为`wsl -d Ubuntu-C5-20.04 -u root -- env PATH=/root/.cargo/bin:/usr/bin:/bin nice -n 19 taskset -c 0 python3 <worktree>/.local-evidence/full-acceptance.py`。脚本保留在忽略目录，逐命令执行、记录原始输出和退出码，遇非零停止而非吞错。
 
 | 命令 | 本轮实际结果 | 原始输出及.exit |
 | --- | --- | --- |

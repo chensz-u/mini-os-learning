@@ -1,6 +1,6 @@
 # 2026-10-04 v0.5 内存边界修复与失败路径收尾
 
-本轮范围是 sbrk 零目标歧义、非空中间页表 undo、SharedFrame 引用元数据失败。本地 feat/v04、HEAD dcaa45bae62611e40967f2fd9b78bd622b2ab71d。起始246文件与上一轮交付清单逐项一致；差异基线 a0af21c07d158b351d889c12f440a0a80edd6606d17a2ad2f2a5a7ded2851847。此前修改、未跟踪源码、历史记录和日志均保留。独立证据在 .codex/vm-boundary-fixes-2026-10-04，初始 source/、source-manifest.json、baseline.patch、historical-* 留存。
+本轮范围是 sbrk 零目标歧义、非空中间页表 undo、SharedFrame 引用元数据失败。本地 feat/v04、HEAD dcaa45bae62611e40967f2fd9b78bd622b2ab71d。起始246文件与上一轮交付清单逐项一致；差异基线 a0af21c07d158b351d889c12f440a0a80edd6606d17a2ad2f2a5a7ded2851847。此前修改、未跟踪源码、历史记录和日志均保留。独立证据在 .local-evidence/vm-boundary-fixes-2026-10-04，初始 source/、source-manifest.json、baseline.patch、historical-* 留存。
 
 专用 WSL Ubuntu-C5-20.04/root、nice19/CPU0、单任务，当前独立 target=/root/.cache/minios-vm-boundary-2026-10-04-target。没有安装升级、重启WSL或操作其他项目。正式运行清除 MINI_OS_ROUNDS/FD_ROUNDS/FRAME_LIMIT/FRAME_REPEATS，保持默认1000/8/0/2。所有磁盘实验走测试运行器创建的独立镜像，主仓库原手动镜像不触碰。
 
@@ -40,7 +40,7 @@ T21依次覆盖meta-lazy、meta-cow、meta-lazy-cross、meta-cow-cross。单页p
 
 ## 本轮实际执行与交付
 
-commands.json记录实际argv、UTC起止、环境、退出码；每条命令有同名.log/.exit与执行前-source.json/-diff.patch。启动前缀为 `wsl -d Ubuntu-C5-20.04 -u root -- env PATH=/root/.cargo/bin:/usr/bin:/bin nice -n 19 taskset -c 0 python3 .codex/boundary-command.py <证据名> <命令>`。
+commands.json记录实际argv、UTC起止、环境、退出码；每条命令有同名.log/.exit与执行前-source.json/-diff.patch。启动前缀为 `wsl -d Ubuntu-C5-20.04 -u root -- env PATH=/root/.cargo/bin:/usr/bin:/bin nice -n 19 taskset -c 0 python3 .local-evidence/boundary-command.py <证据名> <命令>`。
 
 |证据名/命令|退出码/结论|
 |---|---|

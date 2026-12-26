@@ -4,7 +4,7 @@
 
 ## 基线与保留范围
 
-开始时工作区为feat/v04，HEAD `dcaa45bae62611e40967f2fd9b78bd622b2ab71d`。已有waitcheck.rs、cases.json未提交修改，以及未跟踪的[前轮审查记录](2026-10-03-process-lifecycle-audit.md)，均予以保留。未提交差异已保存为`.codex/t17-acceptance-logs/baseline.patch`，SHA256 `94f6fb25e44209bedf91275ae097508278d1e79cf07350c51e665d7eb12515a9`；旧真实目标日志保存为同目录`T17-before.log`。此前记录中的组合场景实际运行通过，不代表旧验收器能够拒绝所有篡改日志，本轮明确补齐这一限制。
+开始时工作区为feat/v04，HEAD `dcaa45bae62611e40967f2fd9b78bd622b2ab71d`。已有waitcheck.rs、cases.json未提交修改，以及未跟踪的[前轮审查记录](2026-10-03-process-lifecycle-audit.md)，均予以保留。未提交差异已保存为`.local-evidence/t17-acceptance-logs/baseline.patch`，SHA256 `94f6fb25e44209bedf91275ae097508278d1e79cf07350c51e665d7eb12515a9`；旧真实目标日志保存为同目录`T17-before.log`。此前记录中的组合场景实际运行通过，不代表旧验收器能够拒绝所有篡改日志，本轮明确补齐这一限制。
 
 ## 漏洞与最小修复
 
@@ -20,20 +20,20 @@
 
 ## 实际验证与证据
 
-WSL Ubuntu-C5-20.04/root，经`.codex/t17-acceptance-run.sh`调用，nice19、CPU0、CARGO_BUILD_JOBS=1，独立target `/root/.cache/minios-t17-acceptance-20261003-target`。调用形式：`wsl -d Ubuntu-C5-20.04 -u root -- bash <worktree>/.codex/t17-acceptance-run.sh <log> <command>`。原始命令输出及对应`.exit`均在`.codex/t17-acceptance-logs/`。
+WSL Ubuntu-C5-20.04/root，经`.local-evidence/t17-acceptance-run.sh`调用，nice19、CPU0、CARGO_BUILD_JOBS=1，独立target `/root/.cache/minios-t17-acceptance-20261003-target`。调用形式：`wsl -d Ubuntu-C5-20.04 -u root -- bash <worktree>/.local-evidence/t17-acceptance-run.sh <log> <command>`。原始命令输出及对应`.exit`均在`.local-evidence/t17-acceptance-logs/`。
 
 | 命令 | 实际结果 | 日志 |
 | --- | --- | --- |
 | `python3 scripts/test_harness.py T17EvidenceTests`（修复前） | 退出1，四个方法中11个失败；无效日志被误接受 | regression-red.log |
 | 同命令（初始修复后） | 退出0，四个方法通过 | regression-green.log |
-| `python3 .codex/t17-acceptance-check.py` | 退出0；旧真实日志通过，cause20和缺少阶段wait记录被拒绝，新QEMU T17通过 | real-log-and-qemu.log、tests/logs/T17.log |
+| `python3 .local-evidence/t17-acceptance-check.py` | 退出0；旧真实日志通过，cause20和缺少阶段wait记录被拒绝，新QEMU T17通过 | real-log-and-qemu.log、tests/logs/T17.log |
 | `make host-test`、`make fmt`、`make docs`（lifecycle-gates.py顺序调用） | 退出0；54 Rust、16 Python；22章/18实验/86文档/7 Mermaid通过 | gates.log |
 
 新QEMU日志包含16条cause2，父登记等待→异常→exit=-11→同父返回子PID；退出状态、再次wait的ECHILD、单任务槽与逐轮页/实际堆断言均通过，末尾Frame14、heap57920恢复，最后全部Frame回收。直接调用同一test.run保留历史build/results.json，不把其中18场景的历史通过说成本轮全量结果。
 
 回归另覆盖错误cause/exit、缺exit、重复resume、乱序、错误父/子PID、重复子PID、跨轮父PID改变、阶段边界缺失/重复、额外fault、USER/KERNEL PANIC。使用当前规则加载，不复制验收器实现。最终宿主检查包含新增边界用例，初始GREEN日志对应扩充前的用例集。
 
-最终未提交差异保存在`t17-acceptance-logs/final.patch`（位于.codex），基线/收尾差异、源码文件、未跟踪记录、测试日志及退出码的SHA256和时间保存为同目录`manifest.json`。新QEMU原始日志也复制为`T17-after.log`，避免后续运行覆盖证据。新报告和原审查报告分别保存哈希；原报告未修改。当前build/kernel.elf为T17测试构建，不是发布附件。
+最终未提交差异保存在`t17-acceptance-logs/final.patch`（位于.local-evidence），基线/收尾差异、源码文件、未跟踪记录、测试日志及退出码的SHA256和时间保存为同目录`manifest.json`。新QEMU原始日志也复制为`T17-after.log`，避免后续运行覆盖证据。新报告和原审查报告分别保存哈希；原报告未修改。当前build/kernel.elf为T17测试构建，不是发布附件。
 
 ## 保留边界
 

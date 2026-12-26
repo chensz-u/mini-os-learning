@@ -19,7 +19,7 @@
 - [x] 宿主、格式、文档；实际 T24 保护异常、T07 live timeout 和普通内存 Shell。
 - [x] 独立审查；冻结源码、命令/退出码/原始日志/ELF 哈希与磁盘核对。
 
-证据目录 `.codex/launch-elf-snapshot-2026-10-23/`，旧运行材料已归档。
+证据目录 `.local-evidence/launch-elf-snapshot-2026-10-23/`，旧运行材料已归档。
 本批不重新宣称 PR #6 的完整远程 CI 是当前改动的验证。
 
 ## 实际执行与证据

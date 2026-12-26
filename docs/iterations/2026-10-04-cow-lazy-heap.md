@@ -21,7 +21,7 @@
 
 ## 本轮执行与原始证据
 
-证据根目录：.codex/cow-lazy-heap-2026-10-04/。commands.json保存实际argv、UTC起止、环境及退出码；每条命令有同名.log/.exit以及执行前-source.json/-diff.patch。通用启动前缀为 `wsl -d Ubuntu-C5-20.04 -u root -- env PATH=/root/.cargo/bin:/usr/bin:/bin nice -n 19 taskset -c 0 python3 .codex/cow-command.py <记录名> <命令>`。
+证据根目录：.local-evidence/cow-lazy-heap-2026-10-04/。commands.json保存实际argv、UTC起止、环境及退出码；每条命令有同名.log/.exit以及执行前-source.json/-diff.patch。通用启动前缀为 `wsl -d Ubuntu-C5-20.04 -u root -- env PATH=/root/.cargo/bin:/usr/bin:/bin nice -n 19 taskset -c 0 python3 .local-evidence/cow-command.py <记录名> <命令>`。
 
 |命令/记录|结果与用途|
 |---|---|
@@ -35,7 +35,7 @@
 |qemu-C-benchmark-green|退出0，同一目标日志格式正确验收；未放宽断言|
 |host-gates / make host-test fmt docs|退出0，54 Rust、26 Python，格式及文档检查|
 |full-suite-v05 / make test|退出0，完整24项T01—T23/P01；T02预期panic、T07持续观测语义保持|
-|qemu-comparison / python3 scripts/compare_fork.py --out .codex/cow-lazy-heap-2026-10-04/comparison|退出0，12独立启动，逐对用户ELF哈希相同|
+|qemu-comparison / python3 scripts/compare_fork.py --out .local-evidence/cow-lazy-heap-2026-10-04/comparison|退出0，12独立启动，逐对用户ELF哈希相同|
 |qemu-upgrade-v05 / make upgrade-test|退出0，六会话独立旧镜像，22程序更新，用户数据/只读重启摘要保持；共享构建及程序列表变化相关|
 |qemu-normal-shell / python3 scripts/test_memory_shell.py|退出0，普通shell独立磁盘实际执行三程序，三个shell子退出均0|
 

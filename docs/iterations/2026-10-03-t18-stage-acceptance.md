@@ -4,7 +4,7 @@
 
 ## 基线
 
-开始时feat/v04的HEAD仍为`dcaa45bae62611e40967f2fd9b78bd622b2ab71d`，已有多项未提交修改及三个报告、两个fd程序未跟踪。全部保留。读取session_summary与[fd记录](2026-10-03-fd-lifecycle.md)，仓库未发现额外AGENTS.md。开始差异保存为`.codex/t18-stage-logs/baseline.patch`，SHA256 `f7c76773090b08ade05e068630060c2a1670cb0ad84607aa9531bbf8e522b000`。收尾差异及未跟踪文件另存哈希；原始目标日志沿用前轮存档。
+开始时feat/v04的HEAD仍为`dcaa45bae62611e40967f2fd9b78bd622b2ab71d`，已有多项未提交修改及三个报告、两个fd程序未跟踪。全部保留。读取session_summary与[fd记录](2026-10-03-fd-lifecycle.md)，仓库未发现额外AGENTS.md。开始差异保存为`.local-evidence/t18-stage-logs/baseline.patch`，SHA256 `f7c76773090b08ade05e068630060c2a1670cb0ad84607aa9531bbf8e522b000`。收尾差异及未跟踪文件另存哈希；原始目标日志沿用前轮存档。
 
 ## 根因、RED与改动
 
@@ -27,13 +27,13 @@
 
 ## 实际检查与原始证据
 
-经`.codex/t18-stage-run.sh`执行，WSL Ubuntu-C5-20.04/root、nice19/CPU0/jobs1；未构建内核或用户程序。命令输出及对应.exit在`.codex/t18-stage-logs/`，主机测试代码正式保存在仓库，完整真实/变造日志保持忽略状态。
+经`.local-evidence/t18-stage-run.sh`执行，WSL Ubuntu-C5-20.04/root、nice19/CPU0/jobs1；未构建内核或用户程序。命令输出及对应.exit在`.local-evidence/t18-stage-logs/`，主机测试代码正式保存在仓库，完整真实/变造日志保持忽略状态。
 
 | 命令 | 实际结果 | 日志 |
 | --- | --- | --- |
 | `python3 scripts/test_harness.py T18StageTests`（修复前） | 退出1，3方法中6个失败，证明误接受 | red.log |
 | `python3 scripts/test_harness.py`（初始修复后） | 退出0，13方法通过 | green.log |
-| `python3 .codex/t18-stage-check.py` | 退出0，T18-smoke/full/final存档通过，集中搬移122行被预期拒绝；T17存档通过 | archived-evidence.log、moved-122.log |
+| `python3 .local-evidence/t18-stage-check.py` | 退出0，T18-smoke/full/final存档通过，集中搬移122行被预期拒绝；T17存档通过 | archived-evidence.log、moved-122.log |
 | `python3 scripts/test_harness.py T18StageTests T17EvidenceTests HarnessTests.test_file_probes_reject_manual_run_before_launch HarnessTests.test_fd_probe_rejects_debug_before_launch` | 退出0，9项定向方法通过，含新完整行边界负例 | targeted.log |
 | `python3 scripts/test_harness.py`、`make fmt`、`make docs`（t18-stage-gates.py顺序调用） | 退出0，最终13方法通过；22章/18实验/88文档/7 Mermaid检查通过 | gates.log |
 

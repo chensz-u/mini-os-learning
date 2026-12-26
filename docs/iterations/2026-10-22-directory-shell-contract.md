@@ -40,9 +40,9 @@
 
 ## 证据与边界
 
-本地证据目录 `.codex/directory-shell-contract-2026-10-22/` 保存修改前源码/产物快照、
+本地证据目录 `.local-evidence/directory-shell-contract-2026-10-22/` 保存修改前源码/产物快照、
 正式 RED/GREEN 的日志、参数、时间和退出码。最初真实日志变异结果另在
-`.codex/cache-sync-2026-10-22/directory-acceptance-initial-probe.json`，保留原始文件。
+`.local-evidence/cache-sync-2026-10-22/directory-acceptance-initial-probe.json`，保留原始文件。
 缓存修复的完整回归在单独冻结副本运行；它没有包含这次新增的 Python 验收修改，
 两份证据不能混称为同一份源码验证。
 

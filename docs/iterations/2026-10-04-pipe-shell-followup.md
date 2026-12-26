@@ -2,18 +2,18 @@
 
 ## 范围与基线
 
-本轮在 `mini-os-v04` 的 `feat/v04` 工作副本内完成，只做本地代码、测试和文档修改。开始时 HEAD 为 `5eccb70fae7d69d6210c44af3b42d2e3f6fddfb7`；已有 41 个工作区路径保持在位，开始差异快照及未跟踪源码快照保存在 `.codex/pipe-shell-followup-2026-10-04/`。本轮没有提交、推送、PR、发布、合并或移动标签。
+本轮在 `mini-os-v04` 的 `feat/v04` 工作副本内完成，只做本地代码、测试和文档修改。开始时 HEAD 为 `5eccb70fae7d69d6210c44af3b42d2e3f6fddfb7`；已有 41 个工作区路径保持在位，开始差异快照及未跟踪源码快照保存在 `.local-evidence/pipe-shell-followup-2026-10-04/`。本轮没有提交、推送、PR、发布、合并或移动标签。
 
 沿用独立 Cargo target `/root/.cache/minios-pipe-and-shell-2026-10-04-target`、`Ubuntu-C5-20.04`、Rust 1.85.0、QEMU 4.2.1、单构建任务和低优先级运行；完整回归前清除了 `MINI_OS_ROUNDS`、`MINI_OS_FD_ROUNDS`、`MINI_OS_FRAME_LIMIT`、`MINI_OS_FRAME_REPEATS`、`FORK_MODE` 覆盖。所有磁盘场景由测试入口生成独立 `build/test-*.img`。
 
-开始时，主仓库手动镜像 `mini-os-learning/build/fs.img` 的 SHA256 为 `05e3470688980223d43a202ef893a7c06d26005d7b212945b6825c11676d465d`；改进工作区的 `build/fs.img` 不存在。完整测试前已有的 149 个日志/结果文件和 `build/results.json` 已归档到 `.codex/pipe-shell-followup-2026-10-04/pre-full-suite-archive/`，没有拿历史日志代替本轮结果。
+开始时，主仓库手动镜像 `mini-os-learning/build/fs.img` 的 SHA256 为 `05e3470688980223d43a202ef893a7c06d26005d7b212945b6825c11676d465d`；改进工作区的 `build/fs.img` 不存在。完整测试前已有的 149 个日志/结果文件和 `build/results.json` 已归档到 `.local-evidence/pipe-shell-followup-2026-10-04/pre-full-suite-archive/`，没有拿历史日志代替本轮结果。
 
 ## 发现与修改
 
 | 范围 | 修改与证据 |
 | --- | --- |
 | `wc` 输出错误 | 原 `println_to` 丢弃 `write_all` 错误，导致下游已退出、管道无读端时计数输出失败但 `wc` 仍返回 0。真实 T34 RED 日志 `T34-red/T34-boot1.log` 显示 102400 字节输入后 `wc exit=0`、Shell 中间阶段 `exit=0`，而末阶段命令退出 127。`wc` 现在先把完整摘要格式化到有界缓冲，再用 `write_all` 写 fd 1；格式或写入失败时尽力向 stderr 报错并返回 1，不会因 stderr 再次失败递归输出。 |
-| `wc` 目标系统回归 | T34 增加大输入 EPIPE 复现链及同一镜像重启后的文件核验；T35 用协调管道保证消费者先关闭输出读端，再放行 wc 完成输入和输出，覆盖正常输出、关闭 fd 1、方向错误的 fd、EPIPE 和文件追加 ENOSPC。`scripts/pipe_acceptance.py` 校验具体 errno、任务状态和 Shell 阶段退出码。T34 与 T35 本轮 QEMU GREEN 分别见 `.codex/pipe-shell-followup-2026-10-04/T34-green-console.log`、`T35-targeted-console.log`；退出码均为 0。 |
+| `wc` 目标系统回归 | T34 增加大输入 EPIPE 复现链及同一镜像重启后的文件核验；T35 用协调管道保证消费者先关闭输出读端，再放行 wc 完成输入和输出，覆盖正常输出、关闭 fd 1、方向错误的 fd、EPIPE 和文件追加 ENOSPC。`scripts/pipe_acceptance.py` 校验具体 errno、任务状态和 Shell 阶段退出码。T34 与 T35 本轮 QEMU GREEN 分别见 `.local-evidence/pipe-shell-followup-2026-10-04/T34-green-console.log`、`T35-targeted-console.log`；退出码均为 0。 |
 | 正常内存 Shell 入口 | `scripts/test_memory_shell.py` 的固定 22 项数量及旧 `[shell] child exit=0` 断言已过期。脚本现在对照 `NORMAL_FILE_PROGRAMS` 的确切 24 项清单，排除测试程序并关联 cowdemo、heapdemo、vmstat 的应用输出、任务退出和 Shell 阶段退出。验收器负例拒绝漏运行、非零退出、阶段不匹配、测试应用混入、额外管道跟踪。旧入口 RED 见 `memory-shell-red-console.log`，修复后实际运行成功，最终控制台和退出码见 `memory-shell-green-final-console.log` 与 `memory-shell-green-final.exit`。 |
 | 关闭端点唤醒 | T32 每轮确认同一 PID 已 Waiting，再关闭最后 writer/reader 或触发持有最后 writer 的子任务真实异常退出；检查对应 PID 恢复并返回 EOF=0 或 EPIPE=-32，且子任务以 -11 退出。无关副本关闭、fork/dup2 保留及 fd/pipe 槽复用也纳入每轮链；dup2 替换用例先确认满管道写者已经 Waiting，再用 fd 3 覆盖 fd 5 上的最后读端，同一写者恢复为 -32 并退出 57。实际日志 `tests/logs/T32.log` 有 100 个连续轮次，验收器逐轮检查顺序和 PID 关联。各轮均为 tasks=1、pipes=0、frames=27、heap=129472，未见资源增长。关闭端点场景通过；本轮没有因此修复内核管道缺陷。 |
 | T31 同时竞争 | 新 competition 子场景用共同启动门确认两个写者都已经因满管道 Waiting 后才开始读取。各写者发送 16384 字节可区分序列；验收器核对每个写者的字节次序、总量、校验和与退出状态，不假定跨写者原子性。`tests/logs/T31.log` 记录两个 writer 的并发等待、各自退出 60/61、总流 32768 字节以及 Frames=25、heap=117792 的资源恢复。 |
@@ -46,4 +46,4 @@ T32 的 100 轮是本轮新加的重复证据，不回写旧日志。此前记�
 
 第一次完整通过的结果在 `full-default-before-dup2/` 保留；补齐 dup2 已阻塞写者链后，最后一次完整运行重新得到 36 个通过项。普通 Shell 的实际三程序 QEMU 发生在这项 T32 专用测试修改之前，交付校验会逐个比对最终普通内核和全部普通应用与该次实际运行的 ELF 摘要，保证普通运行证据仍对应交付产物。升级逻辑和普通程序在最后这项测试修改中没有改变，未无理由重复升级实验。
 
-证据目录 `.codex/pipe-shell-followup-2026-10-04/` 保存开始状态、未跟踪源码快照、历史日志归档、RED/GREEN 日志、各命令退出码、完整结果与原始 QEMU 日志。交付原始日志、分启动 JSON、实际 ELF、四张关键测试镜像及关联摘要归档到 `final-default-suite/`；最终校验结果为 `final-integrity.json`，完整源码清单为 `source-delivery-manifest.json`，实际命令索引为 `commands-delivery.json`。
+证据目录 `.local-evidence/pipe-shell-followup-2026-10-04/` 保存开始状态、未跟踪源码快照、历史日志归档、RED/GREEN 日志、各命令退出码、完整结果与原始 QEMU 日志。交付原始日志、分启动 JSON、实际 ELF、四张关键测试镜像及关联摘要归档到 `final-default-suite/`；最终校验结果为 `final-integrity.json`，完整源码清单为 `source-delivery-manifest.json`，实际命令索引为 `commands-delivery.json`。

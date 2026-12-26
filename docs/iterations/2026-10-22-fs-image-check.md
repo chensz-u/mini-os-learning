@@ -4,7 +4,7 @@
 
 用户授权继续自主开发；本轮使用 writing-plans、TDD 与系统化调试流程。
 基线为 `50080d5` 加上一轮已验证的读取边界改动，保存在
-`.codex/fs-image-check-2026-10-22/baseline-source-manifest.json`。
+`.local-evidence/fs-image-check-2026-10-22/baseline-source-manifest.json`。
 第二批上传仍冻结为 `50080d5`，本轮改动不混入其 PR。
 
 **目标：** 在离线更新读取不可信 inode 前，用只读字节解析验证固定 32 MiB easy-fs 镜像。

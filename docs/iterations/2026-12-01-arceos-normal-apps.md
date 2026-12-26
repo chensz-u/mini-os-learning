@@ -8,4 +8,4 @@
 
 运行 `python3 migration/arceos/disk_shell.py --check`。第三次启动核对 ls、ps、free、badsys、fscheck、capacity、lifecycle、hello、exec_child、两个地址隔离程序及 peer 的实际输出。fault 与 breakpoint 的原因码分别为 2 和 3，两个子进程都以 -11 退出；随后的 sum 正常输出 3。capacity 用尽进程槽和 13 个普通描述符后回收再用，lifecycle 完成 6 次 fork/exec/wait。spin 属于永久运行的示范程序，本次只核对其磁盘条目。
 
-本地证据位于 `.codex/arceos-delivery-2026-12-01/original-apps-red` 和 `original-apps-compat`。三次启动都经过宿主只读磁盘检查。
+本地证据位于 `.local-evidence/arceos-delivery-2026-12-01/original-apps-red` 和 `original-apps-compat`。三次启动都经过宿主只读磁盘检查。

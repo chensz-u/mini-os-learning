@@ -19,4 +19,4 @@
 
 ## 运行
 
-在仓库根目录运行 `python3 migration/arceos/shell.py` 进入交互式串口，输入 `shutdown` 退出。运行 `python3 migration/arceos/shell.py --check` 可自动执行上述命令。原始串口、构建日志和核验摘要位于 `build/arceos/shell-serial.log`、`shell-build.log` 和 `shell-result.json`。本轮工作树中的独立证据保存在忽略的 `.codex/arceos-delivery-2026-12-01/`。
+在仓库根目录运行 `python3 migration/arceos/shell.py` 进入交互式串口，输入 `shutdown` 退出。运行 `python3 migration/arceos/shell.py --check` 可自动执行上述命令。原始串口、构建日志和核验摘要位于 `build/arceos/shell-serial.log`、`shell-build.log` 和 `shell-result.json`。本轮工作树中的独立证据保存在忽略的 `.local-evidence/arceos-delivery-2026-12-01/`。

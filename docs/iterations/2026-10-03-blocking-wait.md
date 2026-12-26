@@ -66,7 +66,7 @@ L18固定源码ba2795a，临时本地clone与独立target中基线T17通过、st
 
 设备只读探针通过的含义是“正确复现现有致命失败”：在临时QEMU只读盘上writefile，观察 `KERNEL PANIC` 和 `VirtIO block write: IoError`，不是文件I/O恢复成功。easy-fs void BlockDevice、缓存sync/drop和多块元数据需要另行贯通错误设计，见[审计](../io-error-audit.md)。内部不变量unwrap、受控资源错误和外部I/O被分别分类，没有机械删除expect或吞错。
 
-机器日志在 `tests/logs/T01.log`—`T17.log`、`P01.log`，最近完整集合为 `build/results.json`；升级 `tests/logs/upgrade-*.log`；实验 `tests/logs/L18-*.log`；设备 `tests/logs/io-readonly.log`。完整命令输出和预期失败原件在 `.codex/v05-logs/`，包括 baseline-smoke、T14-100、stability-blocking-1000、T16-red、T17-red、host-test、full-test、upgrade-test、L18、io-error-test。这些目录是本地忽略产物，清理前须另存所需原始证据；本文记录的是实际运行结果。
+机器日志在 `tests/logs/T01.log`—`T17.log`、`P01.log`，最近完整集合为 `build/results.json`；升级 `tests/logs/upgrade-*.log`；实验 `tests/logs/L18-*.log`；设备 `tests/logs/io-readonly.log`。完整命令输出和预期失败原件在 `.local-evidence/v05-logs/`，包括 baseline-smoke、T14-100、stability-blocking-1000、T16-red、T17-red、host-test、full-test、upgrade-test、L18、io-error-test。这些目录是本地忽略产物，清理前须另存所需原始证据；本文记录的是实际运行结果。
 
 ## 未实施方向与下一轮排序
 
@@ -87,4 +87,4 @@ L18固定源码ba2795a，临时本地clone与独立target中基线T17通过、st
 
 `make docs` 与 `make fmt` 均通过；22章、18实验、84份文档、7个Mermaid块的本地链接和旧标签检查有效。主仓库main仍883c720、Git干净，原手动磁盘收尾摘要与开始完全一致。普通shell最终构建通过，测试控制模块在该构建中没有编译。所有原发布/lesson标签保留。实现与教学文档在feat/v04留作本地提交，不合并main或远程发布。
 
-收尾入口修复：审阅发现run.py只识别旧磁盘场景，新增T15/T16直接run会缺盘panic。宿主回归先记录两个case的SystemExit未出现（RED），再加启动前明确拒绝并提示make test，回归GREEN。最终host-test重跑为54Rust、12Python（运行器4、更新3、构建5）；内核与runner.boot未改变，已有18QEMU/升级/L18证据继续适用，没有为文档修改重复完整编译启动。日志 .codex/v05-logs/file-entry-red.log 与host-test-final.log。
+收尾入口修复：审阅发现run.py只识别旧磁盘场景，新增T15/T16直接run会缺盘panic。宿主回归先记录两个case的SystemExit未出现（RED），再加启动前明确拒绝并提示make test，回归GREEN。最终host-test重跑为54Rust、12Python（运行器4、更新3、构建5）；内核与runner.boot未改变，已有18QEMU/升级/L18证据继续适用，没有为文档修改重复完整编译启动。日志 .local-evidence/v05-logs/file-entry-red.log 与host-test-final.log。

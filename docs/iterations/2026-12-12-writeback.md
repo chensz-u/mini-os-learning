@@ -53,6 +53,6 @@ git diff --check
 - 原内核 `make test` 的 42 个场景通过，核对了 46 次启动的串口和内核记录。T02 仍须出现预期 panic，T07 在 3 秒观察窗口后按预期超时，T37 完成 100 轮删除和回收。
 - 默认集合之外，`python3 migration/arceos/shared_audit.py --sync --eager-fork` 通过写入和重启两次启动。另用临时日志盘按[首页示例](../../README.md)执行 `writefile --map note 4 84` 和 `sync note`。关机重启后 `cat /lesson/note` 和 `cat --map /lesson/note` 都读出 `sum=84`，两次只读结构检查通过。
 
-本地证据在 `.codex/writeback-2026-12-12/`，不随源码发布。`legacy-wb-red3`、`sync-red` 和 `exit-red` 保留修复前的断言，`exit-green` 与 `cli-clean` 保留修复后日志。`qemu-proof.json` 记录默认 ArceOS 启动的哈希，`legacy-test` 和 `legacy-more` 保存教学内核与升级日志，`journal-mapped` 和 `sync-eager` 保存两项额外实验。
+本地证据在 `.local-evidence/writeback-2026-12-12/`，不随源码发布。`legacy-wb-red3`、`sync-red` 和 `exit-red` 保留修复前的断言，`exit-green` 与 `cli-clean` 保留修复后日志。`qemu-proof.json` 记录默认 ArceOS 启动的哈希，`legacy-test` 和 `legacy-more` 保存教学内核与升级日志，`journal-mapped` 和 `sync-eager` 保存两项额外实验。
 
 以上结果覆盖单核 QEMU 和指定的一次性错误。运行中的镜像快照只能证明宿主此时能读到相应数据。正常关机重启、文件同步和[断电恢复](../design/storage-journal.md)有不同的保证。持续设备故障、多页原子写和物理断电后的数据保存未在这个实验中验证。

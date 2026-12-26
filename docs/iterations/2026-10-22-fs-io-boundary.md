@@ -32,7 +32,7 @@
 
 应用工作区工具因聊天根目录不是 Git 仓库而无法创建工作区，改用本仓库的 Git worktree。
 新 worktree 初始 Windows 绝对 gitdir 不适用于 WSL，已仅将新目录的 `.git` 指针改为相对路径，
-未修改共享工具、网络配置或其他项目。证据目录 `.codex/fs-io-boundary-2026-10-22/`。
+未修改共享工具、网络配置或其他项目。证据目录 `.local-evidence/fs-io-boundary-2026-10-22/`。
 
 ## 修改与失败证据
 
@@ -65,7 +65,7 @@
 | `cargo test --locked -p fs-pack --test io_boundaries -- --test-threads=1` | 3/3，退出 0 | final-io-debug.log |
 | 上述命令增加 `--release` | 3/3，退出 0 | final-io-release.log |
 | `make host-test fmt docs` | 94 Rust、65 Python 通过；2 个 fixture helper 保留 ignored；退出 0 | final-host.log |
-| `python3 .codex/fs-io-boundary-2026-10-22/targeted.py` | T39、T11 通过，共 3 次真实启动 | qemu-targeted.log |
+| `python3 .local-evidence/fs-io-boundary-2026-10-22/targeted.py` | T39、T11 通过，共 3 次真实启动 | qemu-targeted.log |
 | `python3 scripts/test_file_shell.py` | 通过，退出 0 | shell-file.log |
 | `python3 scripts/test_directory_shell.py` | 两次启动及持久化通过，退出 0 | shell-directory.log |
 | `python3 scripts/test_memory_shell.py` | 三条内存命令、29 项普通应用、测试控制符号缺席，退出 0 | shell-memory.log |

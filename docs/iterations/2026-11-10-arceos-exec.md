@@ -2,7 +2,7 @@
 
 ## 基线与范围
 
-工作区 `mini-os-arceos`，分支 `migrate/arceos-20261109`，HEAD `4758ebb38997ddb49a467ed3b4505db259b799b9`。HEAD 不包含此前尚未提交的迁移工作，不能单独用它复现本轮。开始时保存 428 个源码路径、Git 差异、上一轮普通产物及磁盘哈希，位于 `.codex/arceos-exec-2026-11-10/baseline*`。既有 staged 子模块及所有用户修改保留；本轮没有提交、推送、合并或修改标签。
+工作区 `mini-os-arceos`，分支 `migrate/arceos-20261109`，HEAD `4758ebb38997ddb49a467ed3b4505db259b799b9`。HEAD 不包含此前尚未提交的迁移工作，不能单独用它复现本轮。开始时保存 428 个源码路径、Git 差异、上一轮普通产物及磁盘哈希，位于 `.local-evidence/arceos-exec-2026-11-10/baseline*`。既有 staged 子模块及所有用户修改保留；本轮没有提交、推送、合并或修改标签。
 
 继续使用 ArceOS v0.2.0 `7e52baa8bed7a9dbfc59acfb9e07d3f71551d651`、已固定的 axcpu 0.2.2 和独立 nightly-2025-05-20 工具环境。WSL 为 Ubuntu-C5-20.04，nice=19、CPU0、单构建任务；当前审计、普通构建和受控错误版本分别使用独立 target。QEMU 不接磁盘。
 
@@ -63,7 +63,7 @@ EXEC=221 仍使用指针+长度的命令文本 ABI，最多 255 字节；EXECV=1
 
 ## 实际命令与证据
 
-命令均通过 `.codex/arceos-exec-2026-11-10/record_command.py` 保存 argv、开始/结束 UTC、退出码和原始日志。执行外层是既有 WSL、`nice -n 19 taskset -c 0`。
+命令均通过 `.local-evidence/arceos-exec-2026-11-10/record_command.py` 保存 argv、开始/结束 UTC、退出码和原始日志。执行外层是既有 WSL、`nice -n 19 taskset -c 0`。
 
 |检查|本轮结果|原始入口|
 |---|---|---|

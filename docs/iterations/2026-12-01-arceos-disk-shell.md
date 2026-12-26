@@ -18,7 +18,7 @@
 | 2 | 同一磁盘重启，进入 lesson，读取及删除 note，再删除目录 | `cat note` 返回 sum=42；删除后可用块、inode 和逻辑字节恢复初始值 |
 | 3 | 再次启动，查询已删除的目录 | ls 返回 ENOENT、退出 1；df 与创建前逐字段一致 |
 
-首次三次启动中，文件写入后已分配 inode 为 22、数据与索引块为 2084。删除后和第三次启动分别为 20 和 2082。宿主检查未发现位图与引用关系不一致。正式运行的 ELF、每次磁盘与串口 SHA256、df 快照、离线检查结果保存在 `build/arceos/disk-shell-result.json`。证据归档在本机 `.codex/arceos-delivery-2026-12-01/`。
+首次三次启动中，文件写入后已分配 inode 为 22、数据与索引块为 2084。删除后和第三次启动分别为 20 和 2082。宿主检查未发现位图与引用关系不一致。正式运行的 ELF、每次磁盘与串口 SHA256、df 快照、离线检查结果保存在 `build/arceos/disk-shell-result.json`。证据归档在本机 `.local-evidence/arceos-delivery-2026-12-01/`。
 
 旧内核执行 `make host-test`、`make test CASE=T41` 通过。共享文件服务的宿主用例模拟目的缓冲区返回 ENOMEM，再次读取获得完整原文，偏移保持正确。迁移前的纯内存 Shell 在磁盘重定向命令上失败，原始串口记录为 `disk-red-serial.log`。
 

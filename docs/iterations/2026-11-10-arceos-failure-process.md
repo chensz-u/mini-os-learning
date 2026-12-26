@@ -4,7 +4,7 @@
 
 工作区 `mini-os-arceos`，分支 `migrate/arceos-20261109`，HEAD 为 `4758ebb38997ddb49a467ed3b4505db259b799b9`。本轮从 06:18:09 UTC 开始，承接同日首个用户态阶段。此前全部未提交修改保留；没有提交、推送、合并、改标签或恢复定时任务。
 
-`.codex/arceos-failure-process-2026-11-10/baseline.json`、`baseline-source.zip`、`baseline.patch` 保存 Git 状态、361 个源码路径、差异和磁盘基线。`previous-runtime/` 归档上轮产物，不计为本轮通过。
+`.local-evidence/arceos-failure-process-2026-11-10/baseline.json`、`baseline-source.zip`、`baseline.patch` 保存 Git 状态、361 个源码路径、差异和磁盘基线。`previous-runtime/` 归档上轮产物，不计为本轮通过。
 
 底座仍固定 ArceOS v0.2.0 `7e52baa8bed7a9dbfc59acfb9e07d3f71551d651`，但本轮增加了本地补丁。`migration/arceos/patches/` 保存 10 个修改路径的补丁及原始/修改后哈希；构建只应用匹配补丁，拒绝覆盖其他编辑。axcpu 0.2.2 改为本地副本，来源、作者、许可及两处异常分流修改见其 `UPSTREAM.md`。
 

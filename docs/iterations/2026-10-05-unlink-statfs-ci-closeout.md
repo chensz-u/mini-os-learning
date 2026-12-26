@@ -4,7 +4,7 @@
 
 项目工作区为 `mini-os-v04`，本轮开始分支 `feat/v04`、HEAD `47aaa5afc63d80f4c1e86d426c294ab866f9f323`。已有文件删除/statfs 修改尚未提交，全部保留。[功能开发记录](2026-10-05-file-unlink-statfs.md)及其原始验收材料保持历史快照。本轮只调整工作流与必要文档，本地完成；未提交、推送、创建 PR、合并、发布或移动标签，未运行远程 CI。
 
-检查了用户给定全局工作规则、README、当前 session summary、CI、接口源码和原验收记录；相关目录没有额外 AGENTS.md。新独立证据目录为 `.codex/ci-unlink-statfs-closeout-2026-10-05/`，保存开始时 Git 差异/状态、298 项源码哈希、修改前文档/工作流 ZIP、手动镜像状态及 261 项既有证据/构建产物哈希。本轮证据目录被忽略，不进入 CI 上传列表。
+检查了用户给定全局工作规则、README、当前 session summary、CI、接口源码和原验收记录；相关目录没有额外 AGENTS.md。新独立证据目录为 `.local-evidence/ci-unlink-statfs-closeout-2026-10-05/`，保存开始时 Git 差异/状态、298 项源码哈希、修改前文档/工作流 ZIP、手动镜像状态及 261 项既有证据/构建产物哈希。本轮证据目录被忽略，不进入 CI 上传列表。
 
 ## 时间预算与 CI 执行合同
 
@@ -29,7 +29,7 @@ python3 scripts/test_memory_shell.py
 
 普通文件 Shell 现有输出没有独立的 build 验证摘要：使用 `shell-file-unlink.log/.run.json/.kernel.elf` 和 CI 步骤退出状态核对，不能把 QEMU 退出 0 的元数据单独当作全部 Python 验收已通过。内存 Shell 的 `memory-shell-verification.json` 在断言通过后生成，另保留 `memory-shell` 启动三件套。普通应用清单由最后的正常构建生成；如果前序失败，上传的清单可能来自失败前的场景构建，应结合步骤状态和启动元数据判断。
 
-不上传 `.img`、手动磁盘、凭据、整个 build 或 `.codex` 目录。失败时仍尝试上传已有诊断材料；job 因超时强制取消、runner 中断或上传自身失败时，不能保证 `always()` 步骤执行或上传完成。当前本地文件匹配证明路径有效，不等于未来远程上传成功。
+不上传 `.img`、手动磁盘、凭据、整个 build 或 `.local-evidence` 目录。失败时仍尝试上传已有诊断材料；job 因超时强制取消、runner 中断或上传自身失败时，不能保证 `always()` 步骤执行或上传完成。当前本地文件匹配证明路径有效，不等于未来远程上传成功。
 
 ## 文档与本地验证
 
@@ -41,10 +41,10 @@ README 开头更新为本轮已有本地 39 个唯一场景、42 次目标启动
 
 | 检查 | 实际结果与边界 |
 | --- | --- |
-| `python3 .codex/ci-unlink-statfs-closeout-2026-10-05/check-workflow.py` | 退出 0；PyYAML BaseLoader 解析并拒绝重复 key，检查 job/命令顺序/成功条件/只读权限/历史任务未变和产物路径；Bash 语法及四个入口逐项失败的隔离桩模拟通过，未执行真实构建或 QEMU |
+| `python3 .local-evidence/ci-unlink-statfs-closeout-2026-10-05/check-workflow.py` | 退出 0；PyYAML BaseLoader 解析并拒绝重复 key，检查 job/命令顺序/成功条件/只读权限/历史任务未变和产物路径；Bash 语法及四个入口逐项失败的隔离桩模拟通过，未执行真实构建或 QEMU |
 | `make docs` | 退出 0；22 课、18 实验、103 文档、9 个 Mermaid，链接检查通过；完成记录后再次检查 |
 | `git diff --check` | 退出 0；本轮跟踪文件差异无空白错误，完成记录后再次检查 |
-| `python3 .codex/ci-unlink-statfs-closeout-2026-10-05/finish.py` | 退出 0；仅 3 项原文件（CI/README/syscalls）及本新增记录变化；261 项旧材料/产物、其他基线源码、原 session 字节前缀、两个手动磁盘状态及 HEAD 不变；完成记录后再次核对 |
+| `python3 .local-evidence/ci-unlink-statfs-closeout-2026-10-05/finish.py` | 退出 0；仅 3 项原文件（CI/README/syscalls）及本新增记录变化；261 项旧材料/产物、其他基线源码、原 session 字节前缀、两个手动磁盘状态及 HEAD 不变；完成记录后再次核对 |
 
 现有环境没有 actionlint/yamllint，本轮未安装或升级工具；YAML 解析、局部合同和 Bash 模拟不等同于完整 actionlint 或 GitHub runner 验证。本轮没有改变内核、文件系统、用户程序或测试算法，因此不重跑完整 T37、39 场景、升级、宿主测试或两个普通 Shell。此前通过仅作为已有本地证据，其运行时间、源码及日志仍见功能记录，不能冒充本轮重新执行。
 

@@ -33,7 +33,7 @@
 
 ## 命令与原始证据
 
-证据目录 `.codex/arceos-migration-2026-11-09/`，最终运行原件在build/arceos，并复制到证据final-runtime。
+证据目录 `.local-evidence/arceos-migration-2026-11-09/`，最终运行原件在build/arceos，并复制到证据final-runtime。
 
 |检查|结果与证据|
 |---|---|

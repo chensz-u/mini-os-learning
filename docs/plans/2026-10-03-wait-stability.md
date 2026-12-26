@@ -25,6 +25,6 @@ next 扫描 Waiting 并完成事件，再轮转 Ready；无 Ready 但有 Waiting
 - [x] L18 固定本轮本地基线补丁 starter失败/solution恢复实际跑；独立解释题及未开展学生试用方案。
 - [x] 更新设计/教程/验证/新开发记录/session_summary，审阅改动、原磁盘摘要、无远程写入。
 
-定向命令 make test CASE=T14/T15/T16/T17；T14 使用 MINI_OS_ROUNDS=100 或1000，在编译构建脚本中固定轮数，同次启动循环。测试日志 tests/logs/T*.log 与 .codex/v05-logs。要求先验证新增阻塞请求缺失 ENOSYS、注入缺失 ENOSYS 的 RED，然后再实现。失败复现日志保留；最终测试不以 Frame 零替代整个堆证明。
+定向命令 make test CASE=T14/T15/T16/T17；T14 使用 MINI_OS_ROUNDS=100 或1000，在编译构建脚本中固定轮数，同次启动循环。测试日志 tests/logs/T*.log 与 .local-evidence/v05-logs。要求先验证新增阻塞请求缺失 ENOSYS、注入缺失 ENOSYS 的 RED，然后再实现。失败复现日志保留；最终测试不以 Frame 零替代整个堆证明。
 
 收尾：实现本地提交ba2795a；18机器场景、54Rust、12Python、升级6阶段、L18 RED/GREEN及docs/fmt均通过。只读设备panic为预期边界复现，未修复设备恢复；历史镜像保持。实际记录见../iterations/2026-10-03-blocking-wait.md。

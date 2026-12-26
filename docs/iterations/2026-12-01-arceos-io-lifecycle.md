@@ -15,6 +15,6 @@
 
 在本轮目标系统上，文件测试每轮结束均为 926 页、431778 字节实际堆和 1 个任务。管道测试每轮结束均为 929 页、475002 字节实际堆、1 个任务和 0 个管道。每轮覆盖成功与失败 exec、dup2 替换、端点关闭后的 EOF/EPIPE、异常退出后的最后引用释放。资源数字随构建变化，验收始终使用本次启动实测的基线。
 
-运行 `python3 migration/arceos/io_audit.py`。原始日志与摘要在 `build/arceos/io-audit-*`。验收器逐轮核对程序记录与内核记录中的父子 PID、退出状态和顺序。close-wake 用用户程序先通过 TASKINFO 观测任务已阻塞，再执行关闭。原始失败及通过证据在本机 `.codex/arceos-delivery-2026-12-01` 下的 fd-original-red、pipe-hundred、pipe-abi-compatibility、io-warmed 和 io-protocol。
+运行 `python3 migration/arceos/io_audit.py`。原始日志与摘要在 `build/arceos/io-audit-*`。验收器逐轮核对程序记录与内核记录中的父子 PID、退出状态和顺序。close-wake 用用户程序先通过 TASKINFO 观测任务已阻塞，再执行关闭。原始失败及通过证据在本机 `.local-evidence/arceos-delivery-2026-12-01` 下的 fd-original-red、pipe-hundred、pipe-abi-compatibility、io-warmed 和 io-protocol。
 
 本轮结果限于单核 RISC-V QEMU、默认 COW 与正常工作的 VirtIO 磁盘。

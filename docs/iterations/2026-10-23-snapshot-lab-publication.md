@@ -7,7 +7,7 @@
 独立代码复核无阻断；普通 merge 绑定该 head，未使用管理员绕过。
 2026-10-23T01:38:14Z 合并为 `7b59f706c00c79d4a8f1e9818c5ac1840f7b3af7`，
 远端 main 包含该提交，合并树等于已验证 head 的树。
-证据在 `.codex/pr6-merge-2026-10-23/`，包括原始 CI 输出和门禁、命令、退出码。
+证据在 `.local-evidence/pr6-merge-2026-10-23/`，包括原始 CI 输出和门禁、命令、退出码。
 GitHub 连接器返回认证错误，本轮远程操作使用本机已认证的 gh。
 
 ## 下一批范围
@@ -25,7 +25,7 @@ GitHub 连接器返回认证错误，本轮远程操作使用本机已认证的 
 
 ## 验证与证据
 
-独立证据目录 `.codex/publication-lab19-2026-10-23/`。
+独立证据目录 `.local-evidence/publication-lab19-2026-10-23/`。
 `validate.py`、`run.sh`、`commands.json` 保存精确执行方式、参数、时间和退出码。
 验证使用固定工具链、低优先级、CPU 0、单任务及独立 Cargo target。
 正式回归的 RED/GREEN 位于 `probe-red.log`、`probe-green.log`。

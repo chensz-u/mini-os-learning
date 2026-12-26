@@ -32,15 +32,15 @@
 
 ## 本轮命令与原始证据
 
-WSL Ubuntu-C5-20.04/root；所有工作经 `nice -n 19 taskset -c 0`，CARGO_BUILD_JOBS=1。原基线使用 `/root/.cache/minios-v05-local-target`；新增测试使用独立 `/root/.cache/minios-lifecycle-audit-20261003-target`，均未改共享工具。调用形式为 `wsl -d Ubuntu-C5-20.04 -u root -- bash <worktree>/.codex/lifecycle-run.sh <log-name> <command>`；基线用原v05-run.sh。辅助脚本仅在忽略目录内，未加入源码。
+WSL Ubuntu-C5-20.04/root；所有工作经 `nice -n 19 taskset -c 0`，CARGO_BUILD_JOBS=1。原基线使用 `/root/.cache/minios-v05-local-target`；新增测试使用独立 `/root/.cache/minios-lifecycle-audit-20261003-target`，均未改共享工具。调用形式为 `wsl -d Ubuntu-C5-20.04 -u root -- bash <worktree>/.local-evidence/lifecycle-run.sh <log-name> <command>`；基线用原v05-run.sh。辅助脚本仅在忽略目录内，未加入源码。
 
 | 实际命令 | 结果 | 日志入口（相对工作区） |
 | --- | --- | --- |
-| `python3 .codex/lifecycle-check.py T17`（修改前） | 通过 | `.codex/v05-logs/lifecycle-baseline.log`、`.codex/lifecycle-audit-logs/T17-baseline.log` |
-| `python3 .codex/lifecycle-check.py T17`（新增组合测试） | 通过；16次cause2、父park/resume；逐轮页/堆恢复 | `.codex/lifecycle-audit-logs/fault-wait.log`、`tests/logs/T17.log` |
-| `python3 .codex/lifecycle-rules-check.py` | 真实日志通过；旧日志、缺一次fault、额外fault、USER PANIC四种证据被预期拒绝 | `.codex/lifecycle-audit-logs/rules-check.log` |
-| `python3 .codex/lifecycle-check.py T16` | 通过；fork/exec/缓冲区ENOMEM、页/堆回收与fd偏移保留 | `.codex/lifecycle-audit-logs/allocation-regression.log`、`tests/logs/T16.log` |
-| `make host-test`、`make fmt`、`make docs`（由lifecycle-gates.py顺序调用） | 全部通过；54 Rust、12 Python，22章/18实验/85文档/7 Mermaid | `.codex/lifecycle-audit-logs/gates.log` |
+| `python3 .local-evidence/lifecycle-check.py T17`（修改前） | 通过 | `.local-evidence/v05-logs/lifecycle-baseline.log`、`.local-evidence/lifecycle-audit-logs/T17-baseline.log` |
+| `python3 .local-evidence/lifecycle-check.py T17`（新增组合测试） | 通过；16次cause2、父park/resume；逐轮页/堆恢复 | `.local-evidence/lifecycle-audit-logs/fault-wait.log`、`tests/logs/T17.log` |
+| `python3 .local-evidence/lifecycle-rules-check.py` | 真实日志通过；旧日志、缺一次fault、额外fault、USER PANIC四种证据被预期拒绝 | `.local-evidence/lifecycle-audit-logs/rules-check.log` |
+| `python3 .local-evidence/lifecycle-check.py T16` | 通过；fork/exec/缓冲区ENOMEM、页/堆回收与fd偏移保留 | `.local-evidence/lifecycle-audit-logs/allocation-regression.log`、`tests/logs/T16.log` |
+| `make host-test`、`make fmt`、`make docs`（由lifecycle-gates.py顺序调用） | 全部通过；54 Rust、12 Python，22章/18实验/85文档/7 Mermaid | `.local-evidence/lifecycle-audit-logs/gates.log` |
 
 表内各命令对应`.exit`文件均为0。结束时工作区仅新增本文、修改waitcheck.rs和cases.json，未提交；`git diff --check`通过。当前忽略的build/kernel.elf最后由T16生成，属于测试构建，不是新发布产物。
 

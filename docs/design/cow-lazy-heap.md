@@ -15,7 +15,7 @@ BRK=214，查询0返回break，合法调整返回新break，非法EINVAL；sbrk�
 - [x] C：cowdemo/heapdemo/vmstat正常程序、T20起功能/失败/组合场景，独立测试控制。
 - [x] D：旧回归、新场景、相同工作负载eager/cow实测、独立正常shell实际演示及相关升级，最终保留cow shell。
 
-验证证据保存在`.codex/cow-lazy-heap-2026-10-04/`，不改主仓库磁盘或历史标签，不提交/上传。
+验证证据保存在`.local-evidence/cow-lazy-heap-2026-10-04/`，不改主仓库磁盘或历史标签，不提交/上传。
 
 VMSTAT V1当前为23个usize（RV64=184字节）。last_fork_data/tables/bytes在成功fork提交时记录，排除返回用户态后的栈COW；失败fork不更新此快照。peak_frames为本次启动以来全局峰值，对比每个数据规模/写比例使用独立启动。Frame不包括VirtIO DMA及任意内核分配，MEMINFO.used才是实际buddy堆占用。
 

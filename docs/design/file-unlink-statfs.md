@@ -48,7 +48,7 @@ create 先保留 inode 和目录扩展资源；失败释放所有准备项，名
 
 ## 9 环境与证据
 
-复用已有 WSL/固定 Rust，单作业、nice19/CPU0、独立 current/历史 target；原手动 fs.img 不动。每次启动保留 ELF/日志/镜像摘要、源码、配置、时间、命令及退出码。证据在 `.codex/file-unlink-statfs-2026-10-05/`，历史 CI 仅作基线。仅本地工作，不提交、推送、合并或发布。
+复用已有 WSL/固定 Rust，单作业、nice19/CPU0、独立 current/历史 target；原手动 fs.img 不动。每次启动保留 ELF/日志/镜像摘要、源码、配置、时间、命令及退出码。证据在 `.local-evidence/file-unlink-statfs-2026-10-05/`，历史 CI 仅作基线。仅本地工作，不提交、推送、合并或发布。
 
 ## 10 符合性及边界
 

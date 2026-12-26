@@ -4,7 +4,7 @@
 
 ## 基线与语义
 
-工作区feat/v04，HEAD `dcaa45bae62611e40967f2fd9b78bd622b2ab71d`。开始时test.py、test_harness.py、cases.json、waitcheck.rs已有未提交差异，两个前轮记录未跟踪；未覆盖或提交。基线tracked差异保存在`.codex/fd-lifecycle-logs/baseline.patch`，SHA256 `a842ba1ec0e6e297dd70129fd0790895d1b32be3bc8d56ac2bc67aa50862b73e`；未跟踪记录及最终文件另外保存哈希。已读README/session_summary及前两轮审查/验收记录，未找到额外AGENTS.md。
+工作区feat/v04，HEAD `dcaa45bae62611e40967f2fd9b78bd622b2ab71d`。开始时test.py、test_harness.py、cases.json、waitcheck.rs已有未提交差异，两个前轮记录未跟踪；未覆盖或提交。基线tracked差异保存在`.local-evidence/fd-lifecycle-logs/baseline.patch`，SHA256 `a842ba1ec0e6e297dd70129fd0790895d1b32be3bc8d56ac2bc67aa50862b73e`；未跟踪记录及最终文件另外保存哈希。已读README/session_summary及前两轮审查/验收记录，未找到额外AGENTS.md。
 
 task.rs的fork克隆Arc文件表，共享OpenFile和偏移；exec替换地址空间/context，不修改文件表；exit清空自己文件表，关闭最后Arc引用。fs.rs的open每次创建offset=0的新OpenFile，权限由打开模式固定。syscall close只take调用进程自己的槽，open取首个空闲fd。教学系统没有dup、CLOEXEC或完整POSIX，按上述当前约定验收。
 
@@ -35,20 +35,20 @@ cases.json要求各阶段具体字节、错误码、退出码、子程序输出�
 
 ## 实际命令与日志
 
-统一经`.codex/fd-run.sh`调用，WSL Ubuntu-C5-20.04/root，nice19、CPU0、CARGO_BUILD_JOBS=1；独立target `/root/.cache/minios-fd-lifecycle-20261003-target`。所有原始输出和.exit保存在`.codex/fd-lifecycle-logs/`。辅助脚本位于忽略目录，正式回归用例位于scripts/test_harness.py。
+统一经`.local-evidence/fd-run.sh`调用，WSL Ubuntu-C5-20.04/root，nice19、CPU0、CARGO_BUILD_JOBS=1；独立target `/root/.cache/minios-fd-lifecycle-20261003-target`。所有原始输出和.exit保存在`.local-evidence/fd-lifecycle-logs/`。辅助脚本位于忽略目录，正式回归用例位于scripts/test_harness.py。
 
 | 命令 | 结果 | 日志 |
 | --- | --- | --- |
 | `python3 scripts/test_harness.py HarnessTests.test_file_probes_reject_manual_run_before_launch HarnessTests.test_fd_probe_rejects_debug_before_launch`（接入前） | 退出1，T18普通/debug两项预期RED：未抛SystemExit | entry-red.log |
-| `env MINI_OS_FD_ROUNDS=1 python3 .codex/fd-check.py` | 退出0，最小smoke通过 | smoke.log、T18-smoke.log |
-| `python3 .codex/fd-check.py` | 退出0，同一次目标运行8轮通过 | full.log、T18-full.log |
+| `env MINI_OS_FD_ROUNDS=1 python3 .local-evidence/fd-check.py` | 退出0，最小smoke通过 | smoke.log、T18-smoke.log |
+| `python3 .local-evidence/fd-check.py` | 退出0，同一次目标运行8轮通过 | full.log、T18-full.log |
 | `cargo fmt -p mini-os -p mini-user` | 退出0，仅格式调整 | format.log |
-| `python3 .codex/fd-regression.py` | 退出0，实际T16/T17回归通过，并验收8轮真实T18日志 | regressions.log |
-| `python3 .codex/fd-final.py` | 退出0，最终格式化源码/完整行验收器下T18再跑8轮，随后host-test/fmt/docs通过 | final.log、T18-final.log |
+| `python3 .local-evidence/fd-regression.py` | 退出0，实际T16/T17回归通过，并验收8轮真实T18日志 | regressions.log |
+| `python3 .local-evidence/fd-final.py` | 退出0，最终格式化源码/完整行验收器下T18再跑8轮，随后host-test/fmt/docs通过 | final.log、T18-final.log |
 
 最终host-test为54项Rust、18项Python（运行器10、fs更新3、构建5）；docs为22章/18实验/87文档/7 Mermaid。新增完整行/阶段收尾校验及格式整合后重跑T18，未重复完整场景集合；最初8轮和最终8轮日志分别保留。各通过命令.exit为0，入口RED退出1。最终构建产物是T18测试ELF，不是发布包。
 
-`.codex/fd-lifecycle-logs/final.patch`保存累计tracked差异；`manifest.json`记录HEAD、Git状态、基线/最终差异、前两轮记录、源码/目标日志/命令及退出码文件的SHA256和时间。新源码文件也单独保存内容快照，避免只依赖不包含未跟踪文件的git diff。原始T16/T17目标日志保存为独立快照；历史build/results.json保留，未作为本轮全量结果。
+`.local-evidence/fd-lifecycle-logs/final.patch`保存累计tracked差异；`manifest.json`记录HEAD、Git状态、基线/最终差异、前两轮记录、源码/目标日志/命令及退出码文件的SHA256和时间。新源码文件也单独保存内容快照，避免只依赖不包含未跟踪文件的git diff。原始T16/T17目标日志保存为独立快照；历史build/results.json保留，未作为本轮全量结果。
 
 smoke后进一步用Waiting查询保证监督先关闭引用再创建孤儿，完整8轮覆盖该加强版本。新增完整行规则随后对同份实际日志重新验收，不为规则/文档重复启动T18。8轮实际资源为Frame14、heap75904，每轮严格恢复，最终Frame全部回收。页数、fd号复用、任务数及heap各自记录，没有误差放宽。堆结果支持该受控场景没有累计句柄泄漏，未加Arc对象计数，不能证明任意文件缓存或全系统堆无泄漏。
 

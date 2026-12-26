@@ -38,7 +38,7 @@ python3 migration/arceos/shell.py --check
 
 ## 证据与限制
 
-原始记录位于本地 `.codex/arceos-disk-io-2026-12-12/`。各批次的 `input.json`、`source.json`、`command.log` 和 `exit.json` 保存命令、源码哈希、输出和退出码。原本已有的改动与本轮工作一起包含在相对 HEAD 的差异中。
+原始记录位于本地 `.local-evidence/arceos-disk-io-2026-12-12/`。各批次的 `input.json`、`source.json`、`command.log` 和 `exit.json` 保存命令、源码哈希、输出和退出码。原本已有的改动与本轮工作一起包含在相对 HEAD 的差异中。
 
 - `red/ro.log` 中旧内核运行 mkdir 后在设备写入处 panic。旧封装在刷新故障下仍输出正常关机。对照内核和旧应用来自前一轮启动验收，复现使用本轮新建的临时镜像。
 - `data-read-red2` 和 `data-read-green` 覆盖超级块、文件、exec 及 Shell 程序第 8、31、166 个逻辑块（从零开始）。`write-red`、`write-green`、`write-large-red` 和 `write-large-green` 保留写回、删除和截断的对照日志。

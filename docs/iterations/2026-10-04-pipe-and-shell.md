@@ -2,7 +2,7 @@
 
 ## 范围与源码基线
 
-本轮在 `feat/v04` 的工作副本中实现 MiniOS 自定义的统一 fd 对象、固定容量匿名管道、`dup2`、`execv` 参数向量、阻塞式管道读写，以及 Shell 的输入/输出重定向和多阶段管道。保持单核、共享内核栈和 syscall 边界挂起模型；不扩展到完整 POSIX、后台任务、网络或多核。开始时的 HEAD、差异和源码清单保存在 `.codex/pipe-and-shell-2026-10-04/`。
+本轮在 `feat/v04` 的工作副本中实现 MiniOS 自定义的统一 fd 对象、固定容量匿名管道、`dup2`、`execv` 参数向量、阻塞式管道读写，以及 Shell 的输入/输出重定向和多阶段管道。保持单核、共享内核栈和 syscall 边界挂起模型；不扩展到完整 POSIX、后台任务、网络或多核。开始时的 HEAD、差异和源码清单保存在 `.local-evidence/pipe-and-shell-2026-10-04/`。
 
 ## 设计要点
 
@@ -45,8 +45,8 @@ T33 的第一次测试假定成功重试后缩堆会删除空的中间页表，�
 
 ## 证据与磁盘状态
 
-- 本地证据（不随 Git 仓库分发）：`.codex/pipe-and-shell-2026-10-04/full-default-suite-verified/results.json` 保存完整结果，同行目录保存原始日志和每次启动 JSON；其中 `T34.run.json` 保存两阶段元数据。普通 Shell 原始运行记录为 `.codex/pipe-and-shell-2026-10-04/normal-shell-final/normal-shell.run.json`。这些是工作副本中的证据入口，干净检出后应重新运行测试获取自己的日志。
-- 源码仍未提交，branch=`feat/v04`、HEAD=`5eccb70fae7d69d6210c44af3b42d2e3f6fddfb7`。运行关联的代码/测试源码摘要为 `3c44b22b218520c81535321481869dca6665b0c70acb68a02bca0163cbb5827b`；最终工作区文件清单与 tracked diff SHA 在 `.codex/pipe-and-shell-2026-10-04/source-final-manifest.json`。
+- 本地证据（不随 Git 仓库分发）：`.local-evidence/pipe-and-shell-2026-10-04/full-default-suite-verified/results.json` 保存完整结果，同行目录保存原始日志和每次启动 JSON；其中 `T34.run.json` 保存两阶段元数据。普通 Shell 原始运行记录为 `.local-evidence/pipe-and-shell-2026-10-04/normal-shell-final/normal-shell.run.json`。这些是工作副本中的证据入口，干净检出后应重新运行测试获取自己的日志。
+- 源码仍未提交，branch=`feat/v04`、HEAD=`5eccb70fae7d69d6210c44af3b42d2e3f6fddfb7`。运行关联的代码/测试源码摘要为 `3c44b22b218520c81535321481869dca6665b0c70acb68a02bca0163cbb5827b`；最终工作区文件清单与 tracked diff SHA 在 `.local-evidence/pipe-and-shell-2026-10-04/source-final-manifest.json`。
 - v0.4 工作区 `build/fs.img` 开始与结束均不存在；主仓库手动镜像始终为 SHA256 `05e3470688980223d43a202ef893a7c06d26005d7b212945b6825c11676d465d`。本轮只创建 `build/test-*.img` 独立镜像，没有 push、commit、PR、发布或远程改动。
 
 ## 限制
@@ -55,6 +55,6 @@ T33 的第一次测试假定成功重试后缩堆会删除空的中间页表，�
 
 ## 覆盖范围勘误（2026-10-04 后续复核）
 
-上文 T32 的“100 轮端点创建、dup、exec、关闭、EOF/EPIPE、故障退出”把一次性路径和循环路径写在了一起，不能作为当时每条路径均重复 100 次的证据。复核上轮源码和原始日志后，确认当时只有 `buffered_eof(100)` 在循环中；exec 成功、exec 失败保留 fd、故障退出和直接 EPIPE 各执行一次。本节不改动旧日志。本轮已在 `pipe_lifecycle` 中把 exec 成功/失败、fd/dup2 替换、EOF/EPIPE、关闭最后端点唤醒、故障退出释放端点都纳入 100 个有序轮次，并逐轮检查资源恢复；本轮日志及结果见 `docs/iterations/2026-10-04-pipe-shell-followup.md` 和 `.codex/pipe-shell-followup-2026-10-04/`。
+上文 T32 的“100 轮端点创建、dup、exec、关闭、EOF/EPIPE、故障退出”把一次性路径和循环路径写在了一起，不能作为当时每条路径均重复 100 次的证据。复核上轮源码和原始日志后，确认当时只有 `buffered_eof(100)` 在循环中；exec 成功、exec 失败保留 fd、故障退出和直接 EPIPE 各执行一次。本节不改动旧日志。本轮已在 `pipe_lifecycle` 中把 exec 成功/失败、fd/dup2 替换、EOF/EPIPE、关闭最后端点唤醒、故障退出释放端点都纳入 100 个有序轮次，并逐轮检查资源恢复；本轮日志及结果见 `docs/iterations/2026-10-04-pipe-shell-followup.md` 和 `.local-evidence/pipe-shell-followup-2026-10-04/`。
 
 上文 T31 的两个写者都参加了传输，但旧门控会等第一个写者完成后才放行第二个，因此不能证明两者同时竞争。本轮 T31 新增的 competition 子场景先确认两个写者都因满管道进入 Waiting，再开始排空，分别核对每个写者的序号、字节数和校验和；不假定 `PIPE_BUF` 原子性。旧 T31 日志仍保留为原始历史证据。

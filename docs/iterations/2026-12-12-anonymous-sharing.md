@@ -44,7 +44,7 @@
 
 ## 本轮实际验证
 
-证据在本地 `.codex/mapping-lifetime-2026-12-12/`。每次构建和运行分别保存 `input.json`、`source.json`、`changes.diff`、`command.log` 和 `exit.json`。后者记录精确命令、起止 UTC、退出码与文件哈希。以下成功项均退出 0。用已有 WSL、单构建任务和独立 target，测试磁盘均为临时副本。复现命令从仓库根运行，ArceOS 要先按[构建说明](../../migration/arceos/README.md)准备固定工具链。
+证据在本地 `.local-evidence/mapping-lifetime-2026-12-12/`。每次构建和运行分别保存 `input.json`、`source.json`、`changes.diff`、`command.log` 和 `exit.json`。后者记录精确命令、起止 UTC、退出码与文件哈希。以下成功项均退出 0。用已有 WSL、单构建任务和独立 target，测试磁盘均为临时副本。复现命令从仓库根运行，ArceOS 要先按[构建说明](../../migration/arceos/README.md)准备固定工具链。
 
 | 版本和证据 | 运行入口 | 结果 |
 | --- | --- | --- |

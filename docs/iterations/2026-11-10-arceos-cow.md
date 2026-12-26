@@ -4,7 +4,7 @@
 
 工作区 `mini-os-arceos`，分支 `migrate/arceos-20261109`，HEAD `4758ebb38997ddb49a467ed3b4505db259b799b9`。本轮开始于 08:33:04 UTC。原有未提交迁移和上游补丁保留，本轮没有提交、上传、合并或移动标签。
 
-证据目录 `.codex/arceos-cow-2026-11-10`。`baseline-manifest.json`、源码 ZIP、差异及 `previous-runtime` 保存开始状态；基线清单与命令回执采用不同名称，不覆盖上一轮记录。基线已含本轮设计计划，产品源码修改发生在冻结之后。
+证据目录 `.local-evidence/arceos-cow-2026-11-10`。`baseline-manifest.json`、源码 ZIP、差异及 `previous-runtime` 保存开始状态；基线清单与命令回执采用不同名称，不覆盖上一轮记录。基线已含本轮设计计划，产品源码修改发生在冻结之后。
 
 ## 实现
 

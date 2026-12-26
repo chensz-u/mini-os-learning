@@ -1,6 +1,6 @@
 # 正常 Shell 定时器诊断边界修复（2026-10-05）
 
-本轮修复正常 Shell 命令回显被异步诊断打断导致的验收假失败，只修改日志条件与验收合同，没有改变定时器、trap、调度、等待或内存算法。所有工作本地完成，未提交、推送、发布、合并或移动标签。证据目录为 `.codex/shell-log-boundary-2026-10-05/`。
+本轮修复正常 Shell 命令回显被异步诊断打断导致的验收假失败，只修改日志条件与验收合同，没有改变定时器、trap、调度、等待或内存算法。所有工作本地完成，未提交、推送、发布、合并或移动标签。证据目录为 `.local-evidence/shell-log-boundary-2026-10-05/`。
 
 ## 基线与 RED
 
@@ -31,7 +31,7 @@ env PATH=/root/.cargo/bin:/usr/bin:/bin CARGO_BUILD_JOBS=1 \
 | 命令 | 结果与入口 |
 | --- | --- |
 | `python3 scripts/test_memory_shell.py` | 退出 0；原入口实际 GREEN，24 项精确普通应用、控制符号缺失、三个命令及关联退出均通过。`original-entry.log` 与 `original-entry/` 保存日志、ELF 和运行 JSON。 |
-| `python3 .codex/shell-log-boundary-2026-10-05/repeat_shell.py` | 固定执行 10 次，不重建、不按结果补跑；全部退出 0 并通过同一严格验收器。每次独立镜像、日志、输入记录和运行 JSON。 |
+| `python3 .local-evidence/shell-log-boundary-2026-10-05/repeat_shell.py` | 固定执行 10 次，不重建、不按结果补跑；全部退出 0 并通过同一严格验收器。每次独立镜像、日志、输入记录和运行 JSON。 |
 | `python3 scripts/test.py T07` | 退出 0，前三次 tick、抢占与持续运行观测通过；QEMU 被超时终止是该场景原有 observed-live 合同，不是正常退出。 |
 | `python3 scripts/test.py T17` | 退出 0，阻塞等待、异常子进程链、全部 Waiting 后 idle timer 唤醒及资源断言通过。 |
 | `python3 scripts/test.py T29` | 退出 0，timer 边界 31 个整数现场及既有等待/缺页/fork/exec 检查通过。 |
@@ -68,6 +68,6 @@ env PATH=/root/.cargo/bin:/usr/bin:/bin CARGO_BUILD_JOBS=1 \
 
 ## 后续 GitHub 集成补充（同日）
 
-用户随后授权上传合并。PR #2 的完整 CI 在 T34 实际复现同类假失败：quoted argv 结果正确、argvcheck exit=0，但 tick=3 插入 task exit 与 Shell stage exit 之间。原始失败保存在 `.codex/github-pipe-shell-integration-2026-10-05/ci-second-artifacts/tests/logs/T34-boot1.log`；不能据此认定 argv、内存或管道故障。
+用户随后授权上传合并。PR #2 的完整 CI 在 T34 实际复现同类假失败：quoted argv 结果正确、argvcheck exit=0，但 tick=3 插入 task exit 与 Shell stage exit 之间。原始失败保存在 `.local-evidence/github-pipe-shell-integration-2026-10-05/ci-second-artifacts/tests/logs/T34-boot1.log`；不能据此认定 argv、内存或管道故障。
 
 集成时将 `timer_probe` 的静默范围最小扩为 `shell` 和 `T34`。T34 不要求 timer 标记，保留全部原有精确结果和退出链断言，并新增明确拒绝 timer 跟踪的合同；其写入与重启两个阶段的正式负例先 RED 两项失败，再 GREEN。其他课程/测试（包括 T07/T17/T29）仍保持原诊断。这是前述本地完成之后的有证据补充，不把第一次局部验收改写成当时已经覆盖 T34。集成定向运行、最终完整 CI 与合并状态以 PR #2、CI 和本地集成证据为准。

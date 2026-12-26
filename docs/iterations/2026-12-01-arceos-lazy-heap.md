@@ -1,6 +1,6 @@
 # ArceOS 用户按需堆与分配失败恢复
 
-工作区为 `mini-os-arceos`，分支 `migrate/arceos-20261109`，起始提交 `4758ebb38997ddb49a467ed3b4505db259b799b9`。迁移源码含已有未提交文件。命令、退出码、串口日志、构建清单及源码快照在 `.codex/lazy-heap-2026-12-01/`。每个命令的时间均使用 UTC。
+工作区为 `mini-os-arceos`，分支 `migrate/arceos-20261109`，起始提交 `4758ebb38997ddb49a467ed3b4505db259b799b9`。迁移源码含已有未提交文件。命令、退出码、串口日志、构建清单及源码快照在 `.local-evidence/lazy-heap-2026-12-01/`。每个命令的时间均使用 UTC。
 
 ## 从失败到实现
 

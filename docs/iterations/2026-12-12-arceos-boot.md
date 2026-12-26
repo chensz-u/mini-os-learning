@@ -25,7 +25,7 @@
 
 ## 本轮验证
 
-2026-12-12 在单核 RISC-V QEMU 上使用本地工作树和独立 Cargo target 验证。保留了原有的磁盘升级工作。原始证据放在本地 `.codex/boot-boundary-2026-12-12/`，各批次的 `input.json`、`exit.json` 和 `source.json` 记录命令、退出码、源码及产物哈希。
+2026-12-12 在单核 RISC-V QEMU 上使用本地工作树和独立 Cargo target 验证。保留了原有的磁盘升级工作。原始证据放在本地 `.local-evidence/boot-boundary-2026-12-12/`，各批次的 `input.json`、`exit.json` 和 `source.json` 记录命令、退出码、源码及产物哈希。
 
 | 入口或检查 | 实测结果 | 证据子目录 |
 | --- | --- | --- |
