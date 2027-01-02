@@ -2,18 +2,15 @@
 use super::*;
 
 impl UserMemory {
-    /// A syscall can be the first reader. Keep implicit zero reads for heap-only
-    /// ranges, but fault in missing mapped pages before copying any bytes.
     pub(crate) fn prepare_read(&mut self, address: usize, length: usize) -> AxResult {
         if !self.can_access(address, length, MappingFlags::USER | MappingFlags::READ) {
             return Err(AxError::BadAddress);
         }
-        if length != 0
-            && (address & !(PAGE - 1)..address + length)
-                .step_by(PAGE)
-                .any(|va| self.region_flags(va).is_some() && self.is_lazy(va))
-        {
-            self.materialize(address, length, false)?;
+        // Only mapped pages need backing. A cold heap prefix still reads as zero.
+        let start = address.max(self.heap_limit());
+        let end = (address + length).min(heap::LIMIT);
+        if start < end && self.resident_range(start, end).is_none() {
+            self.materialize(start, end - start, false)?;
         }
         Ok(())
     }

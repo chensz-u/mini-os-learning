@@ -21,6 +21,7 @@ def serial():
         "MINIOS ARCEOS process exit pid=11 status=41",
         "MINIOS ARCEOS process waited parent=8 child=11 status=41",
         "USER mmap parent child=11 private=P lazy=t new=n reaped=41 pins=0",
+        "USER mmap mixed zero=3 file=abc heap=0 lazy=1",
         "USER mmap copy eof=-5 published=0 same-fd=abc cursor=d wrapped=-5 kept=0 pipe=abcdef",
     ]
     for pid, case, addr, operation, status in (
@@ -63,7 +64,7 @@ def serial():
         "USER mmap discard child=20 reloaded=0/f",
         "MINIOS ARCEOS process exit pid=20 status=44",
         "MINIOS ARCEOS process waited parent=8 child=20 status=44",
-        "USER mmap discard parent=8 residency=000/101/000 private=73/P alias=0/1 gap=-12",
+        "USER mmap discard parent=8 residency=000/101/000 private=73/P alias=0/1 cross=001/111 gap=-12",
         "USER mmap fault case=io address=0x30000",
         "MINIOS ARCEOS process fork parent=8 child=19 mode=cow",
         "MINIOS ARCEOS disk error op=read sector=7641 errno=-5",
@@ -106,6 +107,7 @@ class MappingTests(unittest.TestCase):
 
     def test_permission_and_console_boundaries(self):
         for old, new in [('wrapped=-5', 'wrapped=3'), ('kept=0', 'kept=97'),
+                         ('heap=0 lazy=1', 'heap=1 lazy=2'), ('cross=001/111', 'cross=111/111'),
                          ('middle=22', 'middle=98'), ('gap=-12', 'gap=0'),
                          ('residency=000/101/000', 'residency=000/101/001'),
                          ('sector=7641', 'sector=7642'), ('retry=7f454c46', 'retry=00000000'),

@@ -47,6 +47,7 @@ def verify_mmap(text, sector, mode='cow'):
     take(f'USER mmap child pid={child} private=C lazy=l/0')
     wait(child, 41)
     take(f'USER mmap parent child={child} private=P lazy=t new=n reaped=41 pins=0')
+    take('USER mmap mixed zero=3 file=abc heap=0 lazy=1')
     take('USER mmap copy eof=-5 published=0 same-fd=abc cursor=d wrapped=-5 kept=0 pipe=abcdef')
 
     for case, access, status in [('cold-ro', 'write', -11), ('hot-ro', 'write', -11),
@@ -84,7 +85,7 @@ def verify_mmap(text, sector, mode='cow'):
     child = fork()
     take(f'USER mmap discard child={child} reloaded=0/f')
     wait(child, 44)
-    take(f'USER mmap discard parent={root} residency=000/101/000 private=73/P alias=0/1 gap=-12')
+    take(f'USER mmap discard parent={root} residency=000/101/000 private=73/P alias=0/1 cross=001/111 gap=-12')
     addr = take(r'USER mmap fault case=io address=(0x[0-9a-f]+)')[1]
     child = fork()
     take(f'MINIOS ARCEOS disk error op=read sector={sector} errno=-5')
